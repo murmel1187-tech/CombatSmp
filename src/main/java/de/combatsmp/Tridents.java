@@ -16,8 +16,12 @@ import org.joml.Vector3f;
 public class Tridents implements Listener {
     private static final float SCALE = 0.7f;
     private final CombatSMP plugin;
+    private final Abilities abilities;
 
-    Tridents(CombatSMP plugin) { this.plugin = plugin; }
+    Tridents(CombatSMP plugin, Abilities abilities) {
+        this.plugin = plugin;
+        this.abilities = abilities;
+    }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void launch(ProjectileLaunchEvent e) {
@@ -32,6 +36,8 @@ public class Tridents implements Listener {
 
     private void attach(Trident t) {
         if (!t.isValid()) return;
+        // Frosch-Optik nur fuer Spieler mit der Frog-Tongue-Ability
+        if (!(t.getShooter() instanceof Player p) || abilities.get(p) != Abilities.Type.TRIDENT) return;
         t.setVisibleByDefault(false);
         Vector start = t.getVelocity();
         if (start.lengthSquared() < .01) start = t.getLocation().getDirection();

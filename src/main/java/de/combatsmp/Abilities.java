@@ -110,7 +110,14 @@ public class Abilities implements Listener, CommandExecutor {
         p.addPotionEffect(new PotionEffect(PotionEffectType.LEVITATION, 100, 0, false, false));
         p.playSound(p.getLocation(), Sound.BLOCK_END_PORTAL_SPAWN, .6f, 1.4f);
 
-        if (reroll) p.playSound(p.getLocation(), Sound.PARTICLE_SOUL_ESCAPE, 2, .8f);
+        // Ein eigener Geist pro Ability
+        List<List<Display>> ghosts = new ArrayList<>();
+        List<double[]> paths = new ArrayList<>();
+        for (Type t : Type.values()) {
+            ghosts.add(ghost(p.getLocation(), t));
+            paths.add(new double[]{Math.random(), Math.random(), Math.random(), Math.random()});
+        }
+        p.playSound(p.getLocation(), Sound.PARTICLE_SOUL_ESCAPE, 2, .8f);
 
         new BukkitRunnable() {
             int ticks = 0;
@@ -130,15 +137,18 @@ public class Abilities implements Listener, CommandExecutor {
                 }
                 p.getWorld().spawnParticle(Particle.PORTAL, center, 20, .3, .5, .3, .8);
 
-                // Seelen kreisen beim Reroll ruhig nach oben
-                if (reroll && ticks <= 75) {
-                    for (int i = 0; i < 4; i++) {
-                        double a = ticks * .15 + i * Math.PI / 2;
-                        var spot = p.getLocation().add(Math.cos(a) * 1.8,
-                                (ticks * .04 + i * .6) % 2.4, Math.sin(a) * 1.8);
-                        p.getWorld().spawnParticle(Particle.SOUL, spot, 1, 0, 0, 0, 0);
-                    }
-                    if (ticks % 15 == 0) p.playSound(p.getLocation(), Sound.PARTICLE_SOUL_ESCAPE, 2, 1);
+                // Geister fliegen wild durcheinander nach oben
+                for (int i = 0; i < ghosts.size(); i++) {
+                    double[] r = paths.get(i);
+                    double dir = i % 2 == 0 ? 1 : -1;
+                    double a = dir * ticks * (.05 + r[0] * .09) + r[1] * Math.PI * 2;
+                    double radius = 2.2 + r[2] * 1.2 + Math.sin(ticks * .11 + r[3] * 6) * .7;
+                    double height = (ticks * (.05 + r[3] * .06) + r[2] * 6) % 6 - 1
+                            + Math.sin(ticks * .2 + r[0] * 6) * .3;
+                    var spot = p.getLocation().add(Math.cos(a) * radius, height, Math.sin(a) * radius);
+                    spot.setYaw((float) (Math.toDegrees(a) + (dir > 0 ? 0 : 180)));
+                    spot.setPitch(0);
+                    for (Display part : ghosts.get(i)) part.teleport(spot);
                 }
 
                 // Gluecksrad: Logos wechseln immer langsamer
@@ -159,6 +169,7 @@ public class Abilities implements Listener, CommandExecutor {
 
             private void stop() {
                 cancel();
+                ghosts.forEach(g -> g.forEach(Entity::remove));
                 rolling.remove(p.getUniqueId());
                 if (p.isOnline()) {
                     p.removePotionEffect(PotionEffectType.LEVITATION);
@@ -173,6 +184,58 @@ public class Abilities implements Listener, CommandExecutor {
                 .font(Key.key("combatsmp", "icons"));
         p.showTitle(Title.title(icon, name,
                 Title.Times.times(Duration.ZERO, Duration.ofMillis(stayTicks * 50L), Duration.ofMillis(300))));
+    }
+
+    // Ein Geist, ca. 2,4 Bloecke hoch: Farben und Brust-Symbol passen zur Ability
+    private List<Display> ghost(Location at, Type t) {
+        Material[] body = {Material.DEEPSLATE_TILES, Material.BLUE_CONCRETE, Material.GREEN_TERRACOTTA,
+                Material.BLACKSTONE, Material.DARK_PRISMARINE, Material.GRAY_CONCRETE, Material.PACKED_ICE};
+        Material[] glow = {Material.COPPER_BLOCK, Material.SEA_LANTERN, Material.EMERALD_BLOCK,
+                Material.MAGMA_BLOCK, Material.VERDANT_FROGLIGHT, Material.GOLD_BLOCK, Material.BLUE_ICE};
+        Material[] icon = {Material.MACE, Material.IRON_SWORD, Material.SHIELD, Material.CROSSBOW,
+                Material.TRIDENT, Material.DIAMOND_CHESTPLATE, Material.DIAMOND_AXE};
+        int n = t.ordinal();
+        Location spawn = at.clone();
+        spawn.setYaw(0);
+        spawn.setPitch(0);
+        // x, y, z (Mitte), Breite, Hoehe, Tiefe
+        float[][] dark = {
+                {0, .75f, 0, .5f, .5f, .5f},                                    // Kopf
+                {0, .17f, 0, .7f, .62f, .36f},                                  // Brust
+                {-.5f, .12f, .12f, .18f, .6f, .2f}, {.5f, .12f, .12f, .18f, .6f, .2f}, // Arme
+                {0, -.35f, -.08f, .52f, .42f, .28f},                            // Schweif
+                {-.16f, -.78f, -.22f, .2f, .46f, .18f}, {.17f, -.72f, -.2f, .18f, .36f, .16f},
+                {-.1f, -1.18f, -.4f, .12f, .36f, .12f}};
+        float[][] light = {
+                {-.12f, .78f, .26f, .12f, .07f, .02f}, {.12f, .78f, .26f, .12f, .07f, .02f}, // Augen
+                {-.3f, 1.08f, 0, .12f, .2f, .12f}, {.3f, 1.08f, 0, .12f, .2f, .12f},         // Hoerner
+                {-.5f, .5f, .12f, .28f, .16f, .28f}, {.5f, .5f, .12f, .28f, .16f, .28f},     // Schultern
+                {.14f, -1.08f, -.34f, .09f, .22f, .09f}};                                    // Funke
+        List<Display> parts = new ArrayList<>();
+        for (float[] b : dark) parts.add(part(spawn, body[n], b));
+        for (float[] b : light) parts.add(part(spawn, glow[n], b));
+        parts.add(spawn.getWorld().spawn(spawn, ItemDisplay.class, d -> {
+            d.setItemStack(new ItemStack(icon[n]));
+            d.setBrightness(new Display.Brightness(15, 15));
+            d.setPersistent(false);
+            d.setTeleportDuration(2);
+            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(0, .17f, .22f),
+                    new org.joml.Quaternionf(), new org.joml.Vector3f(.5f), new org.joml.Quaternionf()));
+        }));
+        return parts;
+    }
+
+    private BlockDisplay part(Location at, Material m, float[] b) {
+        return at.getWorld().spawn(at, BlockDisplay.class, d -> {
+            d.setBlock(m.createBlockData());
+            d.setBrightness(new Display.Brightness(15, 15));
+            d.setPersistent(false);
+            d.setTeleportDuration(2);
+            d.setTransformation(new org.bukkit.util.Transformation(
+                    new org.joml.Vector3f(b[0] - b[3] / 2, b[1] - b[4] / 2, b[2] - b[5] / 2),
+                    new org.joml.Quaternionf(), new org.joml.Vector3f(b[3], b[4], b[5]),
+                    new org.joml.Quaternionf()));
+        });
     }
 
     // Waehrend der Animation ist man geschuetzt und kann selbst nicht schlagen

@@ -27,7 +27,7 @@ public class CombatSMP extends JavaPlugin {
         Limits limits = new Limits(this);
         Graves graves = new Graves(this);
         Items items = new Items(this, abilities);
-        getServer().getPluginManager().registerEvents(new Tridents(this), this);
+        getServer().getPluginManager().registerEvents(new Tridents(this, abilities), this);
         for (var l : new org.bukkit.event.Listener[]{abilities, teams, combat, limits, graves, items})
             getServer().getPluginManager().registerEvents(l, this);
         getCommand("ability").setExecutor(abilities);
