@@ -19,6 +19,8 @@ public class CombatSMP extends JavaPlugin {
                         net.kyori.adventure.text.format.NamedTextColor.LIGHT_PURPLE));
             }
         }, this);
+        saveDefaultConfig();
+        getServer().getPluginManager().registerEvents(new Pack(this), this);
         Abilities abilities = new Abilities(this);
         Teams teams = new Teams(this);
         Combat combat = new Combat(this, abilities, teams);
