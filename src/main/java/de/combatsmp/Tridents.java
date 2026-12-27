@@ -36,8 +36,6 @@ public class Tridents implements Listener {
 
     private void attach(Trident t) {
         if (!t.isValid()) return;
-        // Frosch-Optik nur fuer Spieler mit der Frog-Tongue-Ability
-        if (!(t.getShooter() instanceof Player p) || abilities.get(p) != Abilities.Type.TRIDENT) return;
         t.setVisibleByDefault(false);
         Vector start = t.getVelocity();
         if (start.lengthSquared() < .01) start = t.getLocation().getDirection();
