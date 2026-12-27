@@ -13,7 +13,7 @@ import java.util.Map;
 public class Limits implements Listener {
     private record Cap(java.util.Set<Material> types, int max) {}
     private static final java.util.List<Cap> CAPS = java.util.List.of(
-            new Cap(java.util.Set.of(Material.EXPERIENCE_BOTTLE), 192),
+            new Cap(java.util.Set.of(Material.EXPERIENCE_BOTTLE), 64),
             new Cap(java.util.Set.of(Material.COBWEB), 128),
             new Cap(java.util.Set.of(Material.GOLDEN_APPLE, Material.ENCHANTED_GOLDEN_APPLE), 128));
 

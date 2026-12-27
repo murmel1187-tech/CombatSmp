@@ -26,6 +26,7 @@ public class Combat implements Listener, org.bukkit.command.CommandExecutor {
     private final Map<UUID, Long> tagged = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
     private boolean lightning;
+    private final Map<UUID, Long> stunned = new HashMap<>(); // Zeitfenster nach dem Stun
     private final Map<UUID, Boolean> smash = new HashMap<>();
     private final Map<UUID, Long> invincible = new HashMap<>();
     private final Map<UUID, Long> frozen = new HashMap<>();
@@ -222,12 +223,21 @@ public class Combat implements Listener, org.bukkit.command.CommandExecutor {
         // Stun: nach dem Axt-Schlag aufs Schild sofort wieder treffbar
         if (blocked && melee && weapon.name().endsWith("_AXE")) {
             Bukkit.getScheduler().runTask(plugin, () -> victim.setNoDamageTicks(0));
+            stunned.put(victim.getUniqueId(), System.currentTimeMillis() + 1000);
             fx(victim, Particle.CRIT, Sound.ITEM_SHIELD_BREAK);
         }
 
         Abilities.Type type = abilities.get(a);
         if (melee && weapon == Material.MACE) {
             maceCooldown(a);
+        }
+        // Treffer direkt nach dem Stun: normal hoch fliegen (0.4 wie ein normaler Schlag)
+        if (!blocked && melee && stunned.getOrDefault(victim.getUniqueId(), 0L) > System.currentTimeMillis()) {
+            stunned.remove(victim.getUniqueId());
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                Vector v = victim.getVelocity();
+                if (v.getY() < 0.4) victim.setVelocity(v.setY(0.4));
+            });
         }
         if (!blocked) offense(a, victim, e);
     }
@@ -240,7 +250,7 @@ public class Combat implements Listener, org.bukkit.command.CommandExecutor {
 
         if (type == Abilities.Type.MACE && melee && weapon == Material.MACE && isSmash(a)) shockwave(a, victim);
         if (type == Abilities.Type.SWORD && melee && weapon.name().endsWith("_SWORD")
-                && !lightning && Math.random() < 0.15) {
+                && !lightning && Math.random() < 0.12) {
             a.sendActionBar(Component.text("⚡ Stormblade! ⚡", NamedTextColor.AQUA));
             Bukkit.getScheduler().runTask(plugin, () -> strike(a, victim));
         }
@@ -250,7 +260,7 @@ public class Combat implements Listener, org.bukkit.command.CommandExecutor {
             meteor(a, victim);
         }
         if (type == Abilities.Type.AXE && melee && weapon.name().endsWith("_AXE")
-                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.15) {
+                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.12) {
             freeze(victim);
         }
     }
@@ -453,18 +463,22 @@ public class Combat implements Listener, org.bukkit.command.CommandExecutor {
         }
     }
 
-    // Maces (und der Sturz nach der Schockwelle) toeten nie: Minimum 0,5 Herzen
+    // Normale Maces und der Sturz nach der Schockwelle toeten nie, Earthquake schon
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void maceDamage(EntityDamageByEntityEvent e) {
         if (!(e.getDamager() instanceof Player a) || !(e.getEntity() instanceof Player victim)) return;
         if (a.getInventory().getItemInMainHand().getType() != Material.MACE || e.getFinalDamage() <= 0) return;
         if (abilities.get(a) == Abilities.Type.MACE && isSmash(a)) {
-            double damage = 2 * (1 + (int) (Math.random() * 8)); // 1-8 Herzen
+            double damage = 2 * (4 + (int) (Math.random() * 5)); // 4-8 Herzen
             a.sendActionBar(Component.text("Mace: " + (int) (damage / 2) + " hearts", NamedTextColor.GOLD));
-            double absorbed = Math.min(damage, victim.getAbsorptionAmount());
-            victim.setAbsorptionAmount(victim.getAbsorptionAmount() - absorbed);
-            keepAlive(victim, damage - absorbed);
-            e.setDamage(0);
+            if (damage >= victim.getHealth() + victim.getAbsorptionAmount()) {
+                e.setDamage(10_000); // toedlich, Totems funktionieren weiterhin
+            } else {
+                double absorbed = Math.min(damage, victim.getAbsorptionAmount());
+                victim.setAbsorptionAmount(victim.getAbsorptionAmount() - absorbed);
+                victim.setHealth(victim.getHealth() - (damage - absorbed));
+                e.setDamage(0);
+            }
         } else if (e.getFinalDamage() > victim.getHealth() - 1) {
             victim.setAbsorptionAmount(0);
             keepAlive(victim, victim.getHealth());
@@ -560,7 +574,9 @@ public class Combat implements Listener, org.bukkit.command.CommandExecutor {
     public void charge(io.papermc.paper.event.player.PrePlayerAttackEntityEvent e) {
         Player p = e.getPlayer();
         charge.put(p.getUniqueId(), p.getAttackCooldown());
-        smash.put(p.getUniqueId(), p.getFallDistance() > 1.5f && !p.isGliding());
+        // Earthquake: jede Fallhoehe zaehlt, nur nicht im Stehen
+        float minFall = abilities.get(p) == Abilities.Type.MACE ? 0f : 1.5f;
+        smash.put(p.getUniqueId(), p.getFallDistance() > minFall && !p.isGliding());
     }
 
     private void freeze(LivingEntity victim) {

@@ -23,13 +23,13 @@ import java.util.*;
 
 public class Abilities implements Listener, CommandExecutor {
     enum Type {
-        MACE("Earthquake", "Mace smash from above: earth shockwave, 1-8 hearts, only 30s cooldown."),
-        SWORD("Stormblade", "15% chance per sword hit: lightning dealing 2 hearts, ignoring armor."),
+        MACE("Earthquake", "Mace smash from above: earth shockwave, 4-8 hearts, can kill, only 30s cooldown."),
+        SWORD("Stormblade", "12% chance per sword hit: lightning dealing 2 hearts, ignoring armor."),
         SHIELD("Bulwark", "Unbreakable shield. 33% chance when blocking: attacker is launched and gets Slowness IV for 2s."),
         CROSSBOW("Meteor", "20% chance per crossbow hit: fire a meteor dealing 2 extra hearts."),
         TRIDENT("Frog Tongue", "50% chance on a trident throw hit: pull your enemy in with a frog tongue."),
         ARMOR("Titan", "Low health: invincible for 10s but no attacking. Costs 25 armor durability (3min cooldown)."),
-        AXE("Frostbite", "15% chance on a fully charged axe hit: freeze your enemy for 2s.");
+        AXE("Frostbite", "12% chance on a fully charged axe hit: freeze your enemy for 2s.");
 
         final String title, info;
         Type(String t, String d) { title = t; info = d; }
@@ -44,7 +44,7 @@ public class Abilities implements Listener, CommandExecutor {
     Abilities(CombatSMP plugin) {
         this.plugin = plugin;
         data = plugin.load("abilities.yml");
-        Bukkit.getScheduler().runTaskTimer(plugin, () -> Bukkit.getOnlinePlayers().forEach(this::shields), 10, 10);
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> Bukkit.getOnlinePlayers().forEach(p -> { shields(p); tridents(p); }), 10, 10);
     }
 
     private static final NamespacedKey SHIELD_MARK = new NamespacedKey("combatsmp", "bulwark_shield");
@@ -61,6 +61,24 @@ public class Abilities implements Listener, CommandExecutor {
             else meta.getPersistentDataContainer().remove(SHIELD_MARK);
             meta.setItemModel(owner ? SHIELD_MARK : null);
             meta.setUnbreakable(owner);
+            item.setItemMeta(meta);
+            p.getInventory().setItem(i, item);
+        }
+    }
+
+    static final NamespacedKey FROG = new NamespacedKey("combatsmp", "frog_trident");
+
+    // Frosch-Modell nur auf Dreizacken von Spielern mit der Ability
+    private void tridents(Player p) {
+        boolean owner = get(p) == Type.TRIDENT;
+        ItemStack[] items = p.getInventory().getContents();
+        for (int i = 0; i < items.length; i++) {
+            ItemStack item = items[i];
+            if (item == null || item.getType() != Material.TRIDENT) continue;
+            var meta = item.getItemMeta();
+            boolean marked = meta.hasItemModel() && FROG.equals(meta.getItemModel());
+            if (marked == owner) continue;
+            meta.setItemModel(owner ? FROG : null);
             item.setItemMeta(meta);
             p.getInventory().setItem(i, item);
         }
@@ -137,18 +155,19 @@ public class Abilities implements Listener, CommandExecutor {
                 }
                 p.getWorld().spawnParticle(Particle.PORTAL, center, 20, .3, .5, .3, .8);
 
-                // Geister fliegen wild durcheinander nach oben
+                // Geister jagen im Kreis: Kopf voraus, Schweif folgt der Kurve
                 for (int i = 0; i < ghosts.size(); i++) {
                     double[] r = paths.get(i);
-                    double dir = i % 2 == 0 ? 1 : -1;
-                    double a = dir * ticks * (.05 + r[0] * .09) + r[1] * Math.PI * 2;
-                    double radius = 2.2 + r[2] * 1.2 + Math.sin(ticks * .11 + r[3] * 6) * .7;
-                    double height = (ticks * (.05 + r[3] * .06) + r[2] * 6) % 6 - 1
-                            + Math.sin(ticks * .2 + r[0] * 6) * .3;
-                    var spot = p.getLocation().add(Math.cos(a) * radius, height, Math.sin(a) * radius);
-                    spot.setYaw((float) (Math.toDegrees(a) + (dir > 0 ? 0 : 180)));
-                    spot.setPitch(0);
-                    for (Display part : ghosts.get(i)) part.teleport(spot);
+                    List<Display> parts = ghosts.get(i);
+                    Location base = p.getLocation();
+                    for (int k = 0; k <= TAIL; k++) {
+                        double time = ticks - k * 1.4;
+                        Location spot = orbit(base, r, i, time);
+                        spot.setDirection(orbit(base, r, i, time + 1).toVector().subtract(spot.toVector()));
+                        if (k == 0) {
+                            for (int j = TAIL; j < parts.size(); j++) parts.get(j).teleport(spot);
+                        } else parts.get(k - 1).teleport(spot);
+                    }
                 }
 
                 // Gluecksrad: Logos wechseln immer langsamer
@@ -186,41 +205,46 @@ public class Abilities implements Listener, CommandExecutor {
                 Title.Times.times(Duration.ZERO, Duration.ofMillis(stayTicks * 50L), Duration.ofMillis(300))));
     }
 
-    // Ein Geist, ca. 2,4 Bloecke hoch: Farben und Brust-Symbol passen zur Ability
+    private static final int TAIL = 12;
+
+    // Punkt auf der Kreisbahn eines Geists
+    private static Location orbit(Location base, double[] r, int i, double t) {
+        double dir = i % 2 == 0 ? 1 : -1;
+        double a = dir * t * (.11 + r[0] * .06) + r[1] * Math.PI * 2;
+        double radius = 2.0 + r[2] * 1.4;
+        double height = .4 + r[3] * 1.6 + t * .012 + Math.sin(t * .14 + r[0] * 6) * .6;
+        return base.clone().add(Math.cos(a) * radius, height, Math.sin(a) * radius);
+    }
+
+    // Schlanker Geist, liegt in Flugrichtung (+Z = vorne). Erst TAIL Schweifteile, dann Kopf
     private List<Display> ghost(Location at, Type t) {
-        Material[] body = {Material.DEEPSLATE_TILES, Material.BLUE_CONCRETE, Material.GREEN_TERRACOTTA,
-                Material.BLACKSTONE, Material.DARK_PRISMARINE, Material.GRAY_CONCRETE, Material.PACKED_ICE};
-        Material[] glow = {Material.COPPER_BLOCK, Material.SEA_LANTERN, Material.EMERALD_BLOCK,
-                Material.MAGMA_BLOCK, Material.VERDANT_FROGLIGHT, Material.GOLD_BLOCK, Material.BLUE_ICE};
+        Material[] glass = {Material.ORANGE_STAINED_GLASS, Material.BLUE_STAINED_GLASS,
+                Material.GREEN_STAINED_GLASS, Material.RED_STAINED_GLASS, Material.LIME_STAINED_GLASS,
+                Material.YELLOW_STAINED_GLASS, Material.LIGHT_BLUE_STAINED_GLASS};
         Material[] icon = {Material.MACE, Material.IRON_SWORD, Material.SHIELD, Material.CROSSBOW,
                 Material.TRIDENT, Material.DIAMOND_CHESTPLATE, Material.DIAMOND_AXE};
         int n = t.ordinal();
         Location spawn = at.clone();
-        spawn.setYaw(0);
-        spawn.setPitch(0);
-        // x, y, z (Mitte), Breite, Hoehe, Tiefe
-        float[][] dark = {
-                {0, .75f, 0, .5f, .5f, .5f},                                    // Kopf
-                {0, .17f, 0, .7f, .62f, .36f},                                  // Brust
-                {-.5f, .12f, .12f, .18f, .6f, .2f}, {.5f, .12f, .12f, .18f, .6f, .2f}, // Arme
-                {0, -.35f, -.08f, .52f, .42f, .28f},                            // Schweif
-                {-.16f, -.78f, -.22f, .2f, .46f, .18f}, {.17f, -.72f, -.2f, .18f, .36f, .16f},
-                {-.1f, -1.18f, -.4f, .12f, .36f, .12f}};
-        float[][] light = {
-                {-.12f, .78f, .26f, .12f, .07f, .02f}, {.12f, .78f, .26f, .12f, .07f, .02f}, // Augen
-                {-.3f, 1.08f, 0, .12f, .2f, .12f}, {.3f, 1.08f, 0, .12f, .2f, .12f},         // Hoerner
-                {-.5f, .5f, .12f, .28f, .16f, .28f}, {.5f, .5f, .12f, .28f, .16f, .28f},     // Schultern
-                {.14f, -1.08f, -.34f, .09f, .22f, .09f}};                                    // Funke
         List<Display> parts = new ArrayList<>();
-        for (float[] b : dark) parts.add(part(spawn, body[n], b));
-        for (float[] b : light) parts.add(part(spawn, glow[n], b));
+        for (int k = 0; k < TAIL; k++) {
+            float w = .34f * (1 - k / (float) (TAIL + 1));
+            parts.add(part(spawn, glass[n], new float[]{0, 0, 0, w, w * .7f, .38f}));
+        }
+        // drei gekreuzte Quader ergeben einen runden Kopf
+        for (float[] b : new float[][]{{0, 0, .32f, .46f, .34f, .34f}, {0, 0, .32f, .34f, .46f, .34f},
+                {0, 0, .32f, .34f, .34f, .46f}})
+            parts.add(part(spawn, glass[n], b));
+        parts.add(part(spawn, Material.PEARLESCENT_FROGLIGHT, new float[]{0, 0, .28f, .16f, .16f, .16f}));
+        for (float x : new float[]{-.08f, .08f})
+            parts.add(part(spawn, Material.BLACK_CONCRETE, new float[]{x, .03f, .555f, .07f, .1f, .02f}));
         parts.add(spawn.getWorld().spawn(spawn, ItemDisplay.class, d -> {
             d.setItemStack(new ItemStack(icon[n]));
             d.setBrightness(new Display.Brightness(15, 15));
             d.setPersistent(false);
             d.setTeleportDuration(2);
-            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(0, .17f, .22f),
-                    new org.joml.Quaternionf(), new org.joml.Vector3f(.5f), new org.joml.Quaternionf()));
+            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(0, .34f, 0),
+                    new org.joml.Quaternionf().rotateY((float) Math.PI / 2), new org.joml.Vector3f(.38f),
+                    new org.joml.Quaternionf()));
         }));
         return parts;
     }

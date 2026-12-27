@@ -43,6 +43,7 @@ public class Tridents implements Listener {
         if (start.lengthSquared() < .01) start = t.getLocation().getDirection();
         final Vector dir = start.normalize();
         ItemStack item = new ItemStack(Material.TRIDENT);
+        item.editMeta(m -> m.setItemModel(Abilities.FROG));
         ItemDisplay display = t.getWorld().spawn(place(t, dir), ItemDisplay.class, d -> {
             d.setItemStack(item);
             d.setPersistent(false);
