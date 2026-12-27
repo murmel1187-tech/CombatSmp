@@ -3,6 +3,9 @@ version: '1.0'
 main: de.combatsmp.CombatSMP
 api-version: '1.21'
 commands:
+  draw:
+    description: Kampf einvernehmlich beenden
+    usage: /draw
   teams:
     description: Teams verwalten
     usage: /teams <create|invite|accept|leave|glow> [name]

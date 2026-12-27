@@ -19,7 +19,8 @@ import org.joml.Vector3f;
 import java.util.*;
 import org.bukkit.entity.Display;
 
-public class Combat implements Listener {
+public class Combat implements Listener, org.bukkit.command.CommandExecutor {
+    private final Map<UUID, Long> draws = new HashMap<>(); // Zustimmung gilt 60s
     private final CombatSMP plugin;
     private final Abilities abilities;
     private final Map<UUID, Long> tagged = new HashMap<>();
@@ -80,6 +81,43 @@ public class Combat implements Listener {
 
     boolean inCombat(Player p) {
         return tagged.getOrDefault(p.getUniqueId(), 0L) > System.currentTimeMillis();
+    }
+
+    // /draw: der Kampf endet erst, wenn alle Beteiligten zugestimmt haben
+    @Override
+    public boolean onCommand(org.bukkit.command.CommandSender s, org.bukkit.command.Command c,
+                             String label, String[] args) {
+        if (!(s instanceof Player p)) return true;
+        if (!inCombat(p)) {
+            p.sendMessage(Component.text("You're not in combat.", NamedTextColor.RED));
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        draws.values().removeIf(t -> t <= now);
+        draws.put(p.getUniqueId(), now + 60_000);
+
+        String mine = side(p);
+        Fight fight = fights.get(mine);
+        String enemy = fight != null ? fight.enemy() : mine;
+        List<Player> involved = new ArrayList<>();
+        for (Player other : Bukkit.getOnlinePlayers())
+            if (inCombat(other) && (side(other).equals(mine) || side(other).equals(enemy))) involved.add(other);
+        long yes = involved.stream().filter(o -> draws.containsKey(o.getUniqueId())).count();
+
+        if (yes < involved.size()) {
+            for (Player o : involved)
+                o.sendMessage(Component.text(p.getName() + " wants a draw (" + yes + "/" + involved.size()
+                        + "). Type /draw within 60s to agree.", NamedTextColor.YELLOW));
+            return true;
+        }
+        fights.remove(mine);
+        fights.remove(enemy);
+        for (Player o : involved) {
+            tagged.remove(o.getUniqueId());
+            draws.remove(o.getUniqueId());
+            o.sendMessage(Component.text("✔ Draw! You're out of combat.", NamedTextColor.GREEN));
+        }
+        return true;
     }
 
     private static boolean limited(Material m) {
@@ -167,6 +205,7 @@ public class Combat implements Listener {
         Player a = attacker(e.getDamager());
         if (a == null || a.equals(victim)) return;
 
+        draws.remove(a.getUniqueId()); // wer weiter angreift, zieht sein /draw zurueck
         long until = System.currentTimeMillis() + 180_000;
         tagged.put(a.getUniqueId(), until);
         tagged.put(victim.getUniqueId(), until);
@@ -183,7 +222,7 @@ public class Combat implements Listener {
         // Stun: nach dem Axt-Schlag aufs Schild sofort wieder treffbar
         if (blocked && melee && weapon.name().endsWith("_AXE")) {
             Bukkit.getScheduler().runTask(plugin, () -> victim.setNoDamageTicks(0));
-            fx(victim, Particle.CRIT, Sound.ENTITY_PLAYER_ATTACK_CRIT);
+            fx(victim, Particle.CRIT, Sound.ITEM_SHIELD_BREAK);
         }
 
         Abilities.Type type = abilities.get(a);
@@ -211,7 +250,7 @@ public class Combat implements Listener {
             meteor(a, victim);
         }
         if (type == Abilities.Type.AXE && melee && weapon.name().endsWith("_AXE")
-                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.20) {
+                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.15) {
             freeze(victim);
         }
     }
@@ -741,6 +780,7 @@ public class Combat implements Listener {
     public void death(PlayerDeathEvent e) {
         Player dead = e.getPlayer();
         tagged.remove(dead.getUniqueId());
+        draws.remove(dead.getUniqueId());
         // Fight vorbei, wenn von dieser Seite keiner mehr kaempft
         String s = side(dead);
         boolean stillFighting = Bukkit.getOnlinePlayers().stream()

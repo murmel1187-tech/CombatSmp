@@ -32,6 +32,7 @@ public class CombatSMP extends JavaPlugin {
             getServer().getPluginManager().registerEvents(l, this);
         getCommand("ability").setExecutor(abilities);
         getCommand("teams").setExecutor(teams);
+        getCommand("draw").setExecutor(combat);
     }
 
     YamlConfiguration load(String name) {

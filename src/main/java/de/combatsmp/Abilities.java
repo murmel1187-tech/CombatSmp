@@ -29,7 +29,7 @@ public class Abilities implements Listener, CommandExecutor {
         CROSSBOW("Meteor", "20% chance per crossbow hit: fire a meteor dealing 2 extra hearts."),
         TRIDENT("Frog Tongue", "50% chance on a trident throw hit: pull your enemy in with a frog tongue."),
         ARMOR("Titan", "Low health: invincible for 10s but no attacking. Costs 25 armor durability (3min cooldown)."),
-        AXE("Frostbite", "20% chance on a fully charged axe hit: freeze your enemy for 2s.");
+        AXE("Frostbite", "15% chance on a fully charged axe hit: freeze your enemy for 2s.");
 
         final String title, info;
         Type(String t, String d) { title = t; info = d; }
@@ -110,24 +110,7 @@ public class Abilities implements Listener, CommandExecutor {
         p.addPotionEffect(new PotionEffect(PotionEffectType.LEVITATION, 100, 0, false, false));
         p.playSound(p.getLocation(), Sound.BLOCK_END_PORTAL_SPAWN, .6f, 1.4f);
 
-        List<ItemDisplay> ghosts = new ArrayList<>();
-        if (reroll) {
-            for (Type t : Type.values()) {
-                ItemStack item = new ItemStack(Material.PAPER);
-                item.editMeta(m -> m.setItemModel(new NamespacedKey("combatsmp", "ghost_" + t.name().toLowerCase())));
-                ghosts.add(p.getWorld().spawn(p.getLocation(), ItemDisplay.class, d -> {
-                    d.setItemStack(item);
-                    d.setBrightness(new Display.Brightness(15, 15));
-                    d.setPersistent(false);
-                    d.setTeleportDuration(2);
-                }));
-            }
-            p.playSound(p.getLocation(), Sound.ENTITY_VEX_CHARGE, 1, .7f);
-        }
-
-        double[][] wild = new double[ghosts.size()][6];
-        for (double[] w : wild)
-            for (int i = 0; i < 6; i++) w[i] = Math.random();
+        if (reroll) p.playSound(p.getLocation(), Sound.PARTICLE_SOUL_ESCAPE, 2, .8f);
 
         new BukkitRunnable() {
             int ticks = 0;
@@ -147,20 +130,15 @@ public class Abilities implements Listener, CommandExecutor {
                 }
                 p.getWorld().spawnParticle(Particle.PORTAL, center, 20, .3, .5, .3, .8);
 
-                for (int i = 0; i < ghosts.size(); i++) {
-                    double[] w = wild[i];
-                    double dir = i % 2 == 0 ? 1 : -1;
-                    double a = dir * ticks * (.09 + w[0] * .14) + w[1] * 6.3;
-                    double radius = 1.6 + w[2] * 1.4 + Math.sin(ticks * .13 + w[3] * 6.3) * .8;
-                    var spot = center.clone().add(Math.cos(a) * radius,
-                            Math.sin(ticks * (.1 + w[4] * .2) + w[5] * 6.3) * 1.3, Math.sin(a) * radius);
-                    var move = spot.toVector().subtract(ghosts.get(i).getLocation().toVector());
-                    if (move.lengthSquared() > .001) spot.setDirection(move);
-                    spot.setPitch(0);
-                    ghosts.get(i).teleport(spot);
-                    int[] rgb = {0xE1782D, 0x508CEB, 0x46C878, 0xAA5AE6, 0x2DC8B9, 0xE14B46, 0xA0D7F0};
-                    p.getWorld().spawnParticle(Particle.DUST, spot, 4, .1, .2, .1,
-                            new Particle.DustOptions(Color.fromRGB(rgb[i]), 1.1f));
+                // Seelen kreisen beim Reroll ruhig nach oben
+                if (reroll && ticks <= 75) {
+                    for (int i = 0; i < 4; i++) {
+                        double a = ticks * .15 + i * Math.PI / 2;
+                        var spot = p.getLocation().add(Math.cos(a) * 1.8,
+                                (ticks * .04 + i * .6) % 2.4, Math.sin(a) * 1.8);
+                        p.getWorld().spawnParticle(Particle.SOUL, spot, 1, 0, 0, 0, 0);
+                    }
+                    if (ticks % 15 == 0) p.playSound(p.getLocation(), Sound.PARTICLE_SOUL_ESCAPE, 2, 1);
                 }
 
                 // Gluecksrad: Logos wechseln immer langsamer
@@ -181,7 +159,6 @@ public class Abilities implements Listener, CommandExecutor {
 
             private void stop() {
                 cancel();
-                ghosts.forEach(Entity::remove);
                 rolling.remove(p.getUniqueId());
                 if (p.isOnline()) {
                     p.removePotionEffect(PotionEffectType.LEVITATION);
