@@ -72,7 +72,7 @@ public class Graves implements Listener {
             d.setItemStack(head);
             d.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.FIXED);
             d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(),
-                    new org.joml.Quaternionf().rotateY((float) Math.PI).rotateX(.3f).rotateZ(.15f),
+                    new org.joml.Quaternionf().rotateX(-.3f).rotateZ(-.15f),
                     new org.joml.Vector3f(.95f), new org.joml.Quaternionf()));
             d.addScoreboardTag(tag);
         });

@@ -525,6 +525,8 @@ public class Combat implements Listener {
     }
 
     private void freeze(LivingEntity victim) {
+        if (isFrozen(victim)) return;
+        iceBlock(victim);
         frozen.put(victim.getUniqueId(), System.currentTimeMillis() + 2000);
         if (victim instanceof Player p) {
             p.clearActiveItem(); // bricht Essen und Blocken ab
@@ -539,6 +541,41 @@ public class Combat implements Listener {
                 Material.BLUE_ICE.createBlockData());
         w.playSound(victim.getLocation(), Sound.BLOCK_GLASS_BREAK, 1, .6f);
         Bukkit.getScheduler().runTask(plugin, () -> victim.setVelocity(new Vector()));
+    }
+
+    // Eisblock um das Ziel, zersplittert am Ende
+    private void iceBlock(LivingEntity victim) {
+        float width = (float) Math.max(1.0, victim.getWidth() + .4);
+        float height = (float) victim.getHeight() + .25f;
+        Location spawn = victim.getLocation();
+        spawn.setYaw(0);
+        spawn.setPitch(0);
+        BlockDisplay ice = victim.getWorld().spawn(spawn, BlockDisplay.class, d -> {
+            d.setBlock(Material.ICE.createBlockData());
+            d.setPersistent(false);
+            d.setTeleportDuration(1);
+            d.setTransformation(new Transformation(new Vector3f(-width / 2, 0, -width / 2), new AxisAngle4f(),
+                    new Vector3f(width, height, width), new AxisAngle4f()));
+        });
+        new org.bukkit.scheduler.BukkitRunnable() {
+            int ticks = 0;
+            @Override
+            public void run() {
+                if (++ticks < 40 && victim.isValid() && !victim.isDead()) {
+                    Location at = victim.getLocation();
+                    at.setYaw(0);
+                    at.setPitch(0);
+                    ice.teleport(at);
+                    return;
+                }
+                cancel();
+                Location middle = ice.getLocation().add(0, height / 2, 0);
+                ice.remove();
+                middle.getWorld().spawnParticle(Particle.BLOCK, middle, 90, .4, height / 3, .4,
+                        Material.ICE.createBlockData());
+                middle.getWorld().playSound(middle, Sound.BLOCK_GLASS_BREAK, 1.5f, .9f);
+            }
+        }.runTaskTimer(plugin, 1, 1);
     }
 
     private boolean isFrozen(Entity entity) {

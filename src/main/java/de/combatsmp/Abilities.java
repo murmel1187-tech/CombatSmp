@@ -158,7 +158,9 @@ public class Abilities implements Listener, CommandExecutor {
                     if (move.lengthSquared() > .001) spot.setDirection(move);
                     spot.setPitch(0);
                     ghosts.get(i).teleport(spot);
-                    p.getWorld().spawnParticle(Particle.SOUL, spot, 1, .05, .05, .05, .01);
+                    int[] rgb = {0xE1782D, 0x508CEB, 0x46C878, 0xAA5AE6, 0x2DC8B9, 0xE14B46, 0xA0D7F0};
+                    p.getWorld().spawnParticle(Particle.DUST, spot, 4, .1, .2, .1,
+                            new Particle.DustOptions(Color.fromRGB(rgb[i]), 1.1f));
                 }
 
                 // Gluecksrad: Logos wechseln immer langsamer
