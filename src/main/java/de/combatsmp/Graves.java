@@ -26,7 +26,24 @@ public class Graves implements Listener {
     // ein gemeinsames Inventar pro Grab, damit nichts dupliziert werden kann
     private final Map<String, Grave> open = new HashMap<>();
 
-    Graves(CombatSMP plugin) { this.plugin = plugin; data = plugin.load("graves.yml"); }
+    Graves(CombatSMP plugin) {
+        this.plugin = plugin;
+        data = plugin.load("graves.yml");
+        Bukkit.getScheduler().runTaskTimer(plugin, this::ambient, 20, 10);
+    }
+
+    // Seelenflammen rund um jedes geladene Grab
+    private void ambient() {
+        for (String k : data.getKeys(false)) {
+            String[] a = k.split(",");
+            World w = Bukkit.getWorld(a[0]);
+            if (w == null) continue;
+            int x = Integer.parseInt(a[1]), y = Integer.parseInt(a[2]), z = Integer.parseInt(a[3]);
+            if (!w.isChunkLoaded(x >> 4, z >> 4)) continue;
+            w.spawnParticle(Particle.SOUL_FIRE_FLAME, x + .5, y + .3, z + .5, 3, .35, .1, .35, .005);
+            w.spawnParticle(Particle.SOUL, x + .5, y + .8, z + .5, 1, .2, .2, .2, .02);
+        }
+    }
 
     private static String key(Block b) {
         return b.getWorld().getName() + "," + b.getX() + "," + b.getY() + "," + b.getZ();
@@ -58,7 +75,7 @@ public class Graves implements Listener {
             d.setItemStack(model);
             d.addScoreboardTag(tag);
         });
-        w.spawn(b.getLocation().add(.5, 1.4, .5), TextDisplay.class, d -> {
+        w.spawn(b.getLocation().add(.5, 1.7, .5), TextDisplay.class, d -> {
             d.text(Component.text("☠ " + e.getPlayer().getName(), NamedTextColor.RED));
             d.setBillboard(Display.Billboard.CENTER);
             d.addScoreboardTag(tag);

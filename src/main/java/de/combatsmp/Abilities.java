@@ -15,12 +15,13 @@ import java.util.List;
 
 public class Abilities implements Listener, CommandExecutor {
     enum Type {
-        MACE("Meteor", "Shockwave + 1-8 hearts damage"),
-        SWORD("Stormblade", "15% chance: lightning, 3.5 hearts"),
+        MACE("Earthquake", "Shockwave + 1-8 hearts damage"),
+        SWORD("Stormblade", "15% chance: lightning, 2.5 hearts"),
         SHIELD("Bulwark", "Block: knockback + resistance (10s)"),
-        CROSSBOW("Thunderbolt", "Hit: lightning effect + slowness (15s)"),
+        CROSSBOW("Meteor", "20% chance: meteor, +2 hearts"),
         TRIDENT("Frog Tongue", "Throw: 33% tongue pull (15s)"),
-        ARMOR("Titan", "+2 hearts, emergency shield (60s)");
+        ARMOR("Titan", "Low HP: 10s invincible, no attacking (60s)"),
+        AXE("Frostbite", "Charged hit: 10% freeze for 2s");
 
         final String title, info;
         Type(String t, String d) { title = t; info = d; }
@@ -43,14 +44,13 @@ public class Abilities implements Listener, CommandExecutor {
         return s == null ? null : Type.valueOf(s);
     }
 
-    private static final int[] SLOTS = {10, 11, 12, 14, 15, 16};
+    private static final int[] SLOTS = {10, 12, 14, 16, 29, 31, 33};
 
     void open(Player p) {
         Menu menu = new Menu();
-        menu.inv = Bukkit.createInventory(menu, 27, Component.text("✦ Choose your Ability ✦", NamedTextColor.DARK_PURPLE));
-        ItemStack pane = new ItemStack(Material.PURPLE_STAINED_GLASS_PANE);
-        pane.editMeta(m -> m.setHideTooltip(true));
-        for (int i = 0; i < 27; i++) menu.inv.setItem(i, pane);
+        // \uE000 schiebt nach links, \uE001 ist das Mosaik aus dem Resource Pack
+        menu.inv = Bukkit.createInventory(menu, 54, Component.text("\uE000\uE001", NamedTextColor.WHITE)
+                .font(net.kyori.adventure.key.Key.key("combatsmp", "gui")));
         for (Type t : Type.values()) {
             ItemStack item = new ItemStack(Material.PAPER);
             item.editMeta(m -> {
@@ -65,7 +65,7 @@ public class Abilities implements Listener, CommandExecutor {
     }
 
     private void applyHealth(Player p) {
-        p.getAttribute(Attribute.MAX_HEALTH).setBaseValue(get(p) == Type.ARMOR ? 24 : 20);
+        p.getAttribute(Attribute.MAX_HEALTH).setBaseValue(20);
     }
 
     @EventHandler
@@ -116,6 +116,10 @@ public class Abilities implements Listener, CommandExecutor {
 
     @Override
     public boolean onCommand(CommandSender s, Command c, String label, String[] args) {
+        if (args.length == 1 && args[0].equalsIgnoreCase("item") && s.isOp() && s instanceof Player admin) {
+            admin.getInventory().addItem(Items.resetItem());
+            return true;
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("reset") && s.isOp()) {
             Player target = Bukkit.getPlayerExact(args[1]);
             if (target == null) { s.sendMessage("Spieler nicht online."); return true; }

@@ -15,17 +15,13 @@ import org.bukkit.persistence.PersistentDataType;
 public class Items implements Listener {
     private static final NamespacedKey RESET = new NamespacedKey("combatsmp", "ability_reset");
     private static final NamespacedKey GAP = new NamespacedKey("combatsmp", "light_gap");
+    private static final NamespacedKey TRIDENT = new NamespacedKey("combatsmp", "trident");
     private final Abilities abilities;
 
     Items(CombatSMP plugin, Abilities abilities) {
         this.abilities = abilities;
 
-        ItemStack reset = new ItemStack(Material.PAPER);
-        reset.editMeta(m -> {
-            m.itemName(Component.text("Ability Reset", NamedTextColor.LIGHT_PURPLE));
-            m.setItemModel(RESET);
-            m.getPersistentDataContainer().set(RESET, PersistentDataType.BOOLEAN, true);
-        });
+        ItemStack reset = resetItem();
         ShapedRecipe r = new ShapedRecipe(RESET, reset);
         r.shape("GDG", "DWD", "GDG");
         r.setIngredient('G', Material.GLASS);
@@ -33,10 +29,43 @@ public class Items implements Listener {
         r.setIngredient('W', Material.WITHER_SKELETON_SKULL);
         Bukkit.addRecipe(r);
 
+        ShapedRecipe trident = new ShapedRecipe(TRIDENT, new ItemStack(Material.TRIDENT));
+        trident.shape("W", "B", "B");
+        trident.setIngredient('W', Material.WITHER_SKELETON_SKULL);
+        trident.setIngredient('B', Material.BREEZE_ROD);
+        Bukkit.addRecipe(trident);
+
         ShapelessRecipe gap = new ShapelessRecipe(GAP, new ItemStack(Material.GOLDEN_APPLE));
         gap.addIngredient(Material.APPLE);
         gap.addIngredient(2, Material.GOLD_INGOT);
         Bukkit.addRecipe(gap);
+    }
+
+    static ItemStack resetItem() {
+        ItemStack reset = new ItemStack(Material.PAPER);
+        reset.editMeta(m -> {
+            m.itemName(Component.text("Ability Reset", NamedTextColor.LIGHT_PURPLE));
+            m.setItemModel(RESET);
+            m.getPersistentDataContainer().set(RESET, PersistentDataType.BOOLEAN, true);
+        });
+        return reset;
+    }
+
+    private static boolean banned(ItemStack result) {
+        if (result == null) return false;
+        String n = result.getType().name();
+        return n.endsWith("_SPEAR") || n.matches("NETHERITE_(HELMET|CHESTPLATE|LEGGINGS|BOOTS)")
+                || n.equals("END_CRYSTAL") || n.equals("TNT") || n.equals("TNT_MINECART") || n.equals("RESPAWN_ANCHOR");
+    }
+
+    @EventHandler
+    public void smithing(org.bukkit.event.inventory.PrepareSmithingEvent e) {
+        if (banned(e.getResult())) e.setResult(null);
+    }
+
+    @EventHandler
+    public void crafter(org.bukkit.event.block.CrafterCraftEvent e) {
+        if (banned(e.getResult())) e.setCancelled(true);
     }
 
     private static boolean isReset(ItemStack i) {
@@ -56,6 +85,7 @@ public class Items implements Listener {
     public void join(PlayerJoinEvent e) {
         e.getPlayer().discoverRecipe(RESET);
         e.getPlayer().discoverRecipe(GAP);
+        e.getPlayer().discoverRecipe(TRIDENT);
     }
 
     @EventHandler
@@ -69,6 +99,7 @@ public class Items implements Listener {
     // Reset-Item darf nicht als normales Papier verbraucht werden
     @EventHandler
     public void craft(PrepareItemCraftEvent e) {
+        if (banned(e.getInventory().getResult())) e.getInventory().setResult(null);
         for (ItemStack i : e.getInventory().getMatrix())
             if (isReset(i)) { e.getInventory().setResult(null); return; }
     }

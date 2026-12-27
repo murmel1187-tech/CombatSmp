@@ -17,6 +17,7 @@ import org.bukkit.util.Transformation;
 import org.joml.AxisAngle4f;
 import org.joml.Vector3f;
 import java.util.*;
+import org.bukkit.entity.Display;
 
 public class Combat implements Listener {
     private final CombatSMP plugin;
@@ -24,6 +25,9 @@ public class Combat implements Listener {
     private final Map<UUID, Long> tagged = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
     private boolean lightning;
+    private final Map<UUID, Long> invincible = new HashMap<>();
+    private final Map<UUID, Long> frozen = new HashMap<>();
+    private final Map<UUID, Float> charge = new HashMap<>();
     private final Map<UUID, Long> launched = new HashMap<>();
 
     private final Teams teams;
@@ -86,9 +90,16 @@ public class Combat implements Listener {
         p.sendActionBar(Component.text("Im Kampf kannst du nicht nachfuellen!", NamedTextColor.RED));
     }
 
+    // Kisten und Graeber sind offen, nur limitierte Items duerfen nicht raus
     @EventHandler(ignoreCancelled = true)
-    public void noContainer(InventoryOpenEvent e) {
-        if (e.getPlayer() instanceof Player p && inCombat(p)) { e.setCancelled(true); deny(p); }
+    public void noRefill(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player p) || !inCombat(p)) return;
+        if (e.getView().getTopInventory().getType() == InventoryType.CRAFTING) return;
+        ItemStack current = e.getCurrentItem();
+        boolean fromTop = e.getClickedInventory() == e.getView().getTopInventory()
+                && current != null && limited(current.getType());
+        boolean collect = e.getClick() == ClickType.DOUBLE_CLICK && limited(e.getCursor().getType());
+        if (fromTop || collect) { e.setCancelled(true); deny(p); }
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -145,7 +156,11 @@ public class Combat implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void hit(EntityDamageByEntityEvent e) {
         if (!(e.getEntity() instanceof Player victim)) {
-            if (e.getDamager() instanceof Player p) maceCooldown(p);
+            Player p = attacker(e.getDamager());
+            if (p != null && e.getEntity() instanceof LivingEntity mob && !(mob instanceof ArmorStand)) {
+                offense(p, mob, e);
+                if (e.getDamager() instanceof Player) maceCooldown(p);
+            }
             return;
         }
         Player a = attacker(e.getDamager());
@@ -154,11 +169,6 @@ public class Combat implements Listener {
         long until = System.currentTimeMillis() + 180_000;
         tagged.put(a.getUniqueId(), until);
         tagged.put(victim.getUniqueId(), until);
-        // offene Kisten beim Kampfbeginn schliessen
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            for (Player p : new Player[]{a, victim})
-                if (p.getOpenInventory().getType() != InventoryType.CRAFTING) p.closeInventory();
-        });
         String x = side(a), y = side(victim);
         if (!x.equals(y)) {
             fights.put(x, new Fight(y, until));
@@ -184,20 +194,31 @@ public class Combat implements Listener {
 
         Abilities.Type type = abilities.get(a);
         if (melee && weapon == Material.MACE) {
-            if (type == Abilities.Type.MACE) shockwave(a, victim);
             maceCooldown(a);
         }
-        if (blocked || type == null) return;
+        if (!blocked) offense(a, victim, e);
+    }
 
+    private void offense(Player a, LivingEntity victim, EntityDamageByEntityEvent e) {
+        Abilities.Type type = abilities.get(a);
+        if (type == null) return;
+        boolean melee = e.getDamager() instanceof Player;
+        Material weapon = a.getInventory().getItemInMainHand().getType();
+
+        if (type == Abilities.Type.MACE && melee && weapon == Material.MACE) shockwave(a, victim);
         if (type == Abilities.Type.SWORD && melee && weapon.name().endsWith("_SWORD")
                 && !lightning && Math.random() < 0.15) {
+            a.sendActionBar(Component.text("⚡ Stormblade! ⚡", NamedTextColor.AQUA));
             Bukkit.getScheduler().runTask(plugin, () -> strike(a, victim));
         }
         if (type == Abilities.Type.CROSSBOW && e.getDamager() instanceof AbstractArrow arrow
                 && arrow.getWeapon() != null && arrow.getWeapon().getType() == Material.CROSSBOW
-                && ready(a, "crossbow", 15)) {
-            victim.getWorld().strikeLightningEffect(victim.getLocation());
-            victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 1));
+                && Math.random() < 0.20) {
+            meteor(a, victim);
+        }
+        if (type == Abilities.Type.AXE && melee && weapon.name().endsWith("_AXE")
+                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.10) {
+            freeze(victim);
         }
         if (type == Abilities.Type.TRIDENT && e.getDamager() instanceof Trident
                 && Math.random() < 0.33 && ready(a, "trident", 15)) {
@@ -205,17 +226,72 @@ public class Combat implements Listener {
         }
     }
 
-    // 7 Schaden = 3,5 Herzen, ignoriert Ruestung
-    private void strike(Player a, Player victim) {
-        if (victim.isDead() || !victim.isOnline()) return;
-        victim.getWorld().strikeLightningEffect(victim.getLocation());
-        double damage = 7;
+    // Eigener Blitz: gezackter Strahl mit Aesten, zweimal aufflackernd
+    private void bolt(Location target) {
+        World w = target.getWorld();
+        w.strikeLightningEffect(target);
+        w.playSound(target, Sound.ITEM_TRIDENT_THUNDER, 2, .6f);
+        w.playSound(target, Sound.ENTITY_LIGHTNING_BOLT_IMPACT, 2, .8f);
+        Runnable flash = () -> {
+            List<BlockDisplay> parts = new ArrayList<>();
+            Location from = target.clone().add(0, 14, 0);
+            for (int i = 1; i <= 8; i++) {
+                Location to = target.clone().add(jitter(i), 14 - i * 1.75, jitter(i));
+                segment(parts, from, to, .22f);
+                if (i % 2 == 0 && i < 8)
+                    segment(parts, to, to.clone().add(jitter(0) * 2.5, -1.5, jitter(0) * 2.5), .09f);
+                from = to;
+            }
+            Bukkit.getScheduler().runTaskLater(plugin, () -> parts.forEach(Entity::remove), 4);
+        };
+        flash.run();
+        Bukkit.getScheduler().runTaskLater(plugin, flash, 6);
+        w.spawnParticle(Particle.ELECTRIC_SPARK, target.clone().add(0, 1, 0), 120, .5, 1, .5, .6);
+        w.spawnParticle(Particle.END_ROD, target.clone().add(0, .2, 0), 40, .2, .1, .2, .25);
+        for (int i = 0; i < 40; i++) {
+            double angle = Math.PI * 2 * i / 40;
+            w.spawnParticle(Particle.SOUL_FIRE_FLAME, target.getX(), target.getY() + .15, target.getZ(),
+                    0, Math.cos(angle), 0, Math.sin(angle), .3);
+        }
+    }
+
+    // der letzte Punkt (i = 8) trifft genau das Ziel
+    private static double jitter(int i) {
+        return i == 8 ? 0 : (Math.random() - .5) * 1.4;
+    }
+
+    private void segment(List<BlockDisplay> parts, Location from, Location to, float width) {
+        Vector line = to.toVector().subtract(from.toVector());
+        Location base = from.clone().setDirection(line);
+        for (int layer = 0; layer < 2; layer++) {
+            Material material = layer == 0 ? Material.SEA_LANTERN : Material.LIGHT_BLUE_STAINED_GLASS;
+            float size = layer == 0 ? width : width * 2.4f;
+            parts.add(from.getWorld().spawn(base, BlockDisplay.class, d -> {
+                d.setBlock(material.createBlockData());
+                d.setBrightness(new Display.Brightness(15, 15));
+                d.setPersistent(false);
+                d.setTransformation(shape((float) line.length(), size));
+            }));
+        }
+    }
+
+    private void strike(Player a, LivingEntity victim) {
+        if (victim.isDead() || !victim.isValid()) return;
+        bolt(victim.getLocation());
+        trueDamage(a, victim, 5); // 2,5 Herzen
+    }
+
+    // Schaden, der Ruestung ignoriert
+    private void trueDamage(Player a, LivingEntity victim, double damage) {
+        if (victim.isDead() || !victim.isValid() || invincible(victim) || invincible(a)) return;
+        if (victim instanceof Player p && (p.getGameMode() == GameMode.CREATIVE || !canFight(a, p))) return;
         double absorbed = Math.min(damage, victim.getAbsorptionAmount());
         victim.setAbsorptionAmount(victim.getAbsorptionAmount() - absorbed);
         damage -= absorbed;
         if (damage < victim.getHealth()) {
             victim.setHealth(victim.getHealth() - damage);
             victim.playHurtAnimation(0);
+            if (victim instanceof Player p) activateTitan(p, p.getHealth());
         } else {
             lightning = true;
             victim.setNoDamageTicks(0);
@@ -224,7 +300,7 @@ public class Combat implements Listener {
         }
     }
 
-    private void tongue(Player a, Player victim) {
+    private void tongue(Player a, LivingEntity victim) {
         a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_TONGUE, 2, .8f);
         a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_AMBIENT, 2, 1);
         BlockDisplay tongue = a.getWorld().spawn(a.getEyeLocation(), BlockDisplay.class, d -> {
@@ -241,7 +317,7 @@ public class Combat implements Listener {
             int ticks = 0;
             @Override
             public void run() {
-                if (++ticks > 16 || !a.isOnline() || !victim.isOnline() || victim.isDead()
+                if (++ticks > 16 || !a.isOnline() || !victim.isValid() || victim.isDead()
                         || !a.getWorld().equals(victim.getWorld())) {
                     tongue.remove();
                     tip.remove();
@@ -272,16 +348,18 @@ public class Combat implements Listener {
                 new Vector3f(width, width, length), new AxisAngle4f());
     }
 
-    private void shockwave(Player a, Player victim) {
-        var center = victim.getLocation();
+    private void shockwave(Player a, LivingEntity hit) {
+        var center = hit.getLocation();
         center.getWorld().spawnParticle(Particle.EXPLOSION_EMITTER, center, 2);
         center.getWorld().spawnParticle(Particle.CLOUD, center, 150, 3, .2, 3, .15);
         center.getWorld().playSound(center, Sound.ITEM_MACE_SMASH_GROUND_HEAVY, 2, .7f);
-        for (Player near : center.getNearbyPlayers(6)) {
-            if (near.equals(a) || near.getGameMode() == GameMode.SPECTATOR) continue;
-            String team = teams.teamOf(a);
-            if (team != null && team.equals(teams.teamOf(near))) continue;
-            if (!canFight(a, near)) continue;
+        for (LivingEntity near : center.getNearbyLivingEntities(6)) {
+            if (near.equals(a) || near instanceof ArmorStand) continue;
+            if (near instanceof Player other) {
+                String team = teams.teamOf(a);
+                if (other.getGameMode() == GameMode.SPECTATOR || !canFight(a, other)
+                        || team != null && team.equals(teams.teamOf(other))) continue;
+            }
             double closeness = 1 - Math.min(6, near.getLocation().distance(center)) / 6;
             double up = 0.92 + 0.45 * closeness; // ca. 5 bis 10 Bloecke
             launched.put(near.getUniqueId(), System.currentTimeMillis() + 8000);
@@ -330,17 +408,126 @@ public class Combat implements Listener {
         Bukkit.getScheduler().runTask(plugin, () -> p.setCooldown(Material.MACE, seconds * 20));
     }
 
+    // ---------- Titan ----------
+    private boolean invincible(Entity entity) {
+        return invincible.getOrDefault(entity.getUniqueId(), 0L) > System.currentTimeMillis();
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void titanBlock(EntityDamageEvent e) {
+        var cause = e.getCause();
+        if (invincible(e.getEntity()) && cause != EntityDamageEvent.DamageCause.VOID
+                && cause != EntityDamageEvent.DamageCause.KILL) e.setCancelled(true);
+        if (e instanceof EntityDamageByEntityEvent by) {
+            Player a = attacker(by.getDamager());
+            if (a != null && invincible(a)) e.setCancelled(true);
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void titan(EntityDamageEvent e) {
-        if (e.getEntity() instanceof Player p && abilities.get(p) == Abilities.Type.ARMOR
-                && p.getHealth() - e.getFinalDamage() <= 8 && p.getHealth() > e.getFinalDamage()
-                && ready(p, "titan", 60)) {
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                p.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, 200, 1));
-                p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 80, 0));
-                fx(p, Particle.TOTEM_OF_UNDYING, Sound.BLOCK_BEACON_ACTIVATE);
-            });
+        if (e.getEntity() instanceof Player p && p.getHealth() > e.getFinalDamage())
+            activateTitan(p, p.getHealth() - e.getFinalDamage());
+    }
+
+    private void activateTitan(Player p, double healthAfter) {
+        if (healthAfter > 8 || abilities.get(p) != Abilities.Type.ARMOR || !ready(p, "titan", 60)) return;
+        invincible.put(p.getUniqueId(), System.currentTimeMillis() + 10_000);
+        p.sendMessage(Component.text("Titan: 10s unverwundbar, aber du kannst nicht angreifen!", NamedTextColor.GOLD));
+        fx(p, Particle.TOTEM_OF_UNDYING, Sound.BLOCK_BEACON_ACTIVATE);
+        new org.bukkit.scheduler.BukkitRunnable() {
+            int ticks = 0;
+            @Override
+            public void run() {
+                if (!p.isOnline() || !invincible(p)) { cancel(); return; }
+                double angle = ticks++ * .5;
+                for (int i = 0; i < 3; i++) {
+                    double a = angle + i * Math.PI * 2 / 3;
+                    p.getWorld().spawnParticle(Particle.END_ROD,
+                            p.getLocation().add(Math.cos(a), 1 + Math.sin(angle) * .7, Math.sin(a)), 1, 0, 0, 0, 0);
+                }
+            }
+        }.runTaskTimer(plugin, 1, 2);
+    }
+
+    // ---------- Frostbite ----------
+    @EventHandler(ignoreCancelled = true)
+    public void charge(io.papermc.paper.event.player.PrePlayerAttackEntityEvent e) {
+        charge.put(e.getPlayer().getUniqueId(), e.getPlayer().getAttackCooldown());
+    }
+
+    private void freeze(LivingEntity victim) {
+        frozen.put(victim.getUniqueId(), System.currentTimeMillis() + 2000);
+        victim.setFreezeTicks(victim.getMaxFreezeTicks());
+        if (!(victim instanceof Player)) victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 9));
+        var w = victim.getWorld();
+        w.spawnParticle(Particle.SNOWFLAKE, victim.getLocation().add(0, 1, 0), 80, .4, .8, .4, .05);
+        w.spawnParticle(Particle.BLOCK, victim.getLocation().add(0, 1, 0), 60, .3, .6, .3,
+                Material.BLUE_ICE.createBlockData());
+        w.playSound(victim.getLocation(), Sound.BLOCK_GLASS_BREAK, 1, .6f);
+        Bukkit.getScheduler().runTask(plugin, () -> victim.setVelocity(new Vector()));
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void frozenMove(PlayerMoveEvent e) {
+        if (frozen.getOrDefault(e.getPlayer().getUniqueId(), 0L) <= System.currentTimeMillis()) return;
+        var from = e.getFrom();
+        var to = e.getTo();
+        if (from.getX() == to.getX() && from.getZ() == to.getZ() && to.getY() <= from.getY()) return;
+        var stay = from.clone();
+        stay.setYaw(to.getYaw());
+        stay.setPitch(to.getPitch());
+        e.setTo(stay);
+    }
+
+    // ---------- Meteor ----------
+    private void meteor(Player a, LivingEntity victim) {
+        a.sendActionBar(Component.text("☄ Meteor! ☄", NamedTextColor.GOLD));
+        World w = victim.getWorld();
+        Location start = victim.getLocation().add(6, 14, 6);
+        List<BlockDisplay> rock = new ArrayList<>();
+        for (Material m : new Material[]{Material.MAGMA_BLOCK, Material.BLACKSTONE, Material.SHROOMLIGHT}) {
+            float size = m == Material.MAGMA_BLOCK ? 1.3f : m == Material.BLACKSTONE ? 1.0f : .8f;
+            Location l = start.clone();
+            l.setYaw(rock.size() * 30);
+            l.setPitch(rock.size() * 30);
+            rock.add(w.spawn(l, BlockDisplay.class, d -> {
+                d.setBlock(m.createBlockData());
+                d.setBrightness(new Display.Brightness(15, 15));
+                d.setPersistent(false);
+                d.setTeleportDuration(1);
+                d.setTransformation(new Transformation(new Vector3f(-size / 2), new AxisAngle4f(),
+                        new Vector3f(size), new AxisAngle4f()));
+            }));
         }
+        w.playSound(start, Sound.ENTITY_BLAZE_SHOOT, 3, .5f);
+        new org.bukkit.scheduler.BukkitRunnable() {
+            int ticks = 0;
+            Location target = victim.getLocation();
+            @Override
+            public void run() {
+                if (victim.isValid() && victim.getWorld().equals(w)) target = victim.getLocation().add(0, 1, 0);
+                double progress = ++ticks / 14.0;
+                Vector way = target.toVector().subtract(start.toVector()).multiply(progress);
+                Location now = start.clone().add(way);
+                for (BlockDisplay d : rock) {
+                    Location l = now.clone();
+                    l.setYaw(d.getLocation().getYaw() + 25);
+                    l.setPitch(d.getLocation().getPitch() + 15);
+                    d.teleport(l);
+                }
+                w.spawnParticle(Particle.FLAME, now, 40, .4, .4, .4, .05);
+                w.spawnParticle(Particle.LARGE_SMOKE, now, 12, .3, .3, .3, .02);
+                w.spawnParticle(Particle.LAVA, now, 4);
+                if (ticks < 14) return;
+                cancel();
+                rock.forEach(Entity::remove);
+                w.spawnParticle(Particle.EXPLOSION_EMITTER, target, 2);
+                w.spawnParticle(Particle.FLAME, target, 150, .3, .3, .3, .35);
+                w.playSound(target, Sound.ENTITY_GENERIC_EXPLODE, 2, .7f);
+                trueDamage(a, victim, 4); // 2 Herzen
+            }
+        }.runTaskTimer(plugin, 1, 1);
     }
 
     @EventHandler(ignoreCancelled = true)
