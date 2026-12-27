@@ -23,13 +23,13 @@ import java.util.*;
 
 public class Abilities implements Listener, CommandExecutor {
     enum Type {
-        MACE("Earthquake", "Dein Mace-Treffer loest eine Schockwelle aus, macht 1 bis 8 Herzen und hat nur 30s Cooldown."),
-        SWORD("Stormblade", "15% Chance pro Schwerttreffer auf einen Blitz mit 2 Herzen Schaden, egal welche Ruestung."),
-        SHIELD("Bulwark", "33% Chance beim Blocken: Der Angreifer fliegt weg und bekommt 2s Slowness 4."),
-        CROSSBOW("Meteor", "20% Chance pro Armbrusttreffer auf einen Meteor mit 2 Herzen Extraschaden."),
-        TRIDENT("Frog Tongue", "33% Chance beim Werfen, den Gegner mit der Froschzunge heranzuziehen (15s Cooldown)."),
-        ARMOR("Titan", "Bei wenig Leben bist du 10s unverwundbar, kannst aber nicht angreifen (3min Cooldown)."),
-        AXE("Frostbite", "20% Chance bei voll aufgeladenem Axttreffer, den Gegner 2s einzufrieren.");
+        MACE("Earthquake", "Mace smash from above: earth shockwave, 1-8 hearts, only 30s cooldown."),
+        SWORD("Stormblade", "15% chance per sword hit: lightning dealing 2 hearts, ignoring armor."),
+        SHIELD("Bulwark", "Unbreakable shield. 33% chance when blocking: attacker is launched and gets Slowness IV for 2s."),
+        CROSSBOW("Meteor", "20% chance per crossbow hit: fire a meteor dealing 2 extra hearts."),
+        TRIDENT("Frog Tongue", "50% chance on a trident throw hit: pull your enemy in with a frog tongue."),
+        ARMOR("Titan", "Low health: invincible for 10s but no attacking. Costs 25 armor durability (3min cooldown)."),
+        AXE("Frostbite", "20% chance on a fully charged axe hit: freeze your enemy for 2s.");
 
         final String title, info;
         Type(String t, String d) { title = t; info = d; }
@@ -41,7 +41,30 @@ public class Abilities implements Listener, CommandExecutor {
     private final Set<UUID> rolling = new HashSet<>();
     Combat combat;
 
-    Abilities(CombatSMP plugin) { this.plugin = plugin; data = plugin.load("abilities.yml"); }
+    Abilities(CombatSMP plugin) {
+        this.plugin = plugin;
+        data = plugin.load("abilities.yml");
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> Bukkit.getOnlinePlayers().forEach(this::shields), 10, 10);
+    }
+
+    private static final NamespacedKey SHIELD_MARK = new NamespacedKey("combatsmp", "bulwark_shield");
+
+    private void shields(Player p) {
+        boolean owner = get(p) == Type.SHIELD;
+        ItemStack[] items = p.getInventory().getContents();
+        for (int i = 0; i < items.length; i++) {
+            ItemStack item = items[i];
+            if (item == null || item.getType() != Material.SHIELD) continue;
+            var meta = item.getItemMeta();
+            if (meta.getPersistentDataContainer().has(SHIELD_MARK) == owner) continue;
+            if (owner) meta.getPersistentDataContainer().set(SHIELD_MARK, PersistentDataType.BOOLEAN, true);
+            else meta.getPersistentDataContainer().remove(SHIELD_MARK);
+            meta.setItemModel(owner ? SHIELD_MARK : null);
+            meta.setUnbreakable(owner);
+            item.setItemMeta(meta);
+            p.getInventory().setItem(i, item);
+        }
+    }
 
     Type get(Player p) {
         String s = data.getString(p.getUniqueId().toString());
@@ -59,12 +82,24 @@ public class Abilities implements Listener, CommandExecutor {
     boolean roll(Player p, boolean reroll) {
         if (rolling.contains(p.getUniqueId())) return false;
         if (reroll && combat.inCombat(p)) {
-            p.sendMessage(Component.text("Im Kampf kannst du nicht rerollen.", NamedTextColor.RED));
+            p.sendMessage(Component.text("You can't reroll during combat.", NamedTextColor.RED));
             return false;
         }
         List<Type> pool = new ArrayList<>(List.of(Type.values()));
-        pool.remove(get(p));
+        String path = "history." + p.getUniqueId();
+        List<String> had = data.getStringList(path);
+        Type current = get(p);
+        if (current != null && !had.contains(current.name())) had.add(current.name());
+        pool.removeIf(t -> had.contains(t.name()));
+        if (pool.isEmpty()) { // alle gehabt: von vorne, aber nicht dieselbe
+            had.clear();
+            if (current != null) had.add(current.name());
+            pool = new ArrayList<>(List.of(Type.values()));
+            pool.remove(current);
+        }
         Type result = pool.get((int) (Math.random() * pool.size()));
+        had.add(result.name());
+        data.set(path, had);
         set(p, result); // sofort speichern, damit Ausloggen nicht neu wuerfelt
         animate(p, result, reroll);
         return true;
@@ -82,7 +117,6 @@ public class Abilities implements Listener, CommandExecutor {
                 item.editMeta(m -> m.setItemModel(new NamespacedKey("combatsmp", "ghost_" + t.name().toLowerCase())));
                 ghosts.add(p.getWorld().spawn(p.getLocation(), ItemDisplay.class, d -> {
                     d.setItemStack(item);
-                    d.setBillboard(Display.Billboard.CENTER);
                     d.setBrightness(new Display.Brightness(15, 15));
                     d.setPersistent(false);
                     d.setTeleportDuration(2);
@@ -90,6 +124,10 @@ public class Abilities implements Listener, CommandExecutor {
             }
             p.playSound(p.getLocation(), Sound.ENTITY_VEX_CHARGE, 1, .7f);
         }
+
+        double[][] wild = new double[ghosts.size()][6];
+        for (double[] w : wild)
+            for (int i = 0; i < 6; i++) w[i] = Math.random();
 
         new BukkitRunnable() {
             int ticks = 0;
@@ -110,8 +148,15 @@ public class Abilities implements Listener, CommandExecutor {
                 p.getWorld().spawnParticle(Particle.PORTAL, center, 20, .3, .5, .3, .8);
 
                 for (int i = 0; i < ghosts.size(); i++) {
-                    double a = ticks * .15 + i * Math.PI * 2 / ghosts.size();
-                    var spot = center.clone().add(Math.cos(a) * 2.4, Math.sin(ticks * .2 + i) * .5, Math.sin(a) * 2.4);
+                    double[] w = wild[i];
+                    double dir = i % 2 == 0 ? 1 : -1;
+                    double a = dir * ticks * (.09 + w[0] * .14) + w[1] * 6.3;
+                    double radius = 1.6 + w[2] * 1.4 + Math.sin(ticks * .13 + w[3] * 6.3) * .8;
+                    var spot = center.clone().add(Math.cos(a) * radius,
+                            Math.sin(ticks * (.1 + w[4] * .2) + w[5] * 6.3) * 1.3, Math.sin(a) * radius);
+                    var move = spot.toVector().subtract(ghosts.get(i).getLocation().toVector());
+                    if (move.lengthSquared() > .001) spot.setDirection(move);
+                    spot.setPitch(0);
                     ghosts.get(i).teleport(spot);
                     p.getWorld().spawnParticle(Particle.SOUL, spot, 1, .05, .05, .05, .01);
                 }
@@ -126,7 +171,7 @@ public class Abilities implements Listener, CommandExecutor {
                     logo(p, result, Component.text(result.title, NamedTextColor.GOLD), 50);
                     p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, center, 150, .4, .6, .4, .5);
                     p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
-                    p.sendMessage(Component.text("✦ Deine Ability: " + result.title, NamedTextColor.GOLD));
+                    p.sendMessage(Component.text("✦ Your ability: " + result.title, NamedTextColor.GOLD));
                     p.sendMessage(Component.text(result.info, NamedTextColor.GRAY));
                 }
                 if (ticks >= 100) stop();
@@ -173,7 +218,7 @@ public class Abilities implements Listener, CommandExecutor {
             admin.getInventory().addItem(Items.resetItem());
         } else if (args.length == 2 && args[0].equalsIgnoreCase("reset") && s.isOp()) {
             Player target = Bukkit.getPlayerExact(args[1]);
-            if (target == null) s.sendMessage("Spieler nicht online.");
+            if (target == null) s.sendMessage("Player is not online.");
             else roll(target, true);
         } else if (s instanceof Player p && get(p) != null) {
             p.sendMessage(Component.text("✦ " + get(p).title + ": " + get(p).info, NamedTextColor.GOLD));

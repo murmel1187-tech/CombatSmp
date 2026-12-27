@@ -82,52 +82,52 @@ public class Teams implements Listener, CommandExecutor {
         String arg = args.length > 1 ? args[1] : "";
         String id = p.getUniqueId().toString();
         if (combat.inCombat(p) && !args[0].equalsIgnoreCase("glow")) {
-            p.sendMessage("Im Kampf kannst du dein Team nicht aendern.");
+            p.sendMessage("You can't change your team during combat.");
             return true;
         }
         switch (args[0].toLowerCase()) {
             case "create" -> {
-                if (mine != null) p.sendMessage("Du bist schon in einem Team.");
-                else if (!arg.matches("[A-Za-z0-9_]{1,12}")) p.sendMessage("Name: 1-12 Zeichen (A-Z, 0-9, _)");
-                else if (data.getKeys(false).stream().anyMatch(arg::equalsIgnoreCase)) p.sendMessage("Name ist vergeben.");
-                else { data.set(arg, List.of(id)); finish(p, "Team " + arg + " erstellt!"); }
+                if (mine != null) p.sendMessage("You're already in a team.");
+                else if (!arg.matches("[A-Za-z0-9_]{1,12}")) p.sendMessage("Name: 1-12 characters (A-Z, 0-9, _)");
+                else if (data.getKeys(false).stream().anyMatch(arg::equalsIgnoreCase)) p.sendMessage("That name is taken.");
+                else { data.set(arg, List.of(id)); finish(p, "Team " + arg + " created!"); }
             }
             case "invite" -> {
                 Player t = Bukkit.getPlayerExact(arg);
-                if (mine == null) p.sendMessage("Du bist in keinem Team.");
-                else if (t == null || teamOf(t) != null) p.sendMessage("Spieler offline oder schon in einem Team.");
-                else if (data.getStringList(mine).size() >= 3) p.sendMessage("Dein Team ist voll (max. 3).");
+                if (mine == null) p.sendMessage("You're not in a team.");
+                else if (t == null || teamOf(t) != null) p.sendMessage("Player is offline or already in a team.");
+                else if (data.getStringList(mine).size() >= 3) p.sendMessage("Your team is full (max. 3).");
                 else {
                     invites.put(t.getUniqueId(), mine);
-                    t.sendMessage("Einladung von Team " + mine + ": /teams accept");
-                    p.sendMessage("Einladung gesendet.");
+                    t.sendMessage("Invite from team " + mine + ": /teams accept");
+                    p.sendMessage("Invite sent.");
                 }
             }
             case "accept" -> {
                 String team = invites.remove(p.getUniqueId());
-                if (team == null || mine != null || !data.contains(team)) p.sendMessage("Keine gueltige Einladung.");
-                else if (data.getStringList(team).size() >= 3) p.sendMessage("Das Team ist voll.");
+                if (team == null || mine != null || !data.contains(team)) p.sendMessage("No valid invite.");
+                else if (data.getStringList(team).size() >= 3) p.sendMessage("That team is full.");
                 else {
                     List<String> members = data.getStringList(team);
                     members.add(id);
                     data.set(team, members);
-                    finish(p, "Du bist Team " + team + " beigetreten!");
+                    finish(p, "You joined team " + team + "!");
                 }
             }
             case "leave" -> {
-                if (mine == null) p.sendMessage("Du bist in keinem Team.");
+                if (mine == null) p.sendMessage("You're not in a team.");
                 else {
                     List<String> members = data.getStringList(mine);
                     members.remove(id);
                     data.set(mine, members.isEmpty() ? null : members);
-                    finish(p, "Team verlassen.");
+                    finish(p, "You left the team.");
                 }
             }
             case "glow" -> {
                 boolean on = !glow.getBoolean(id);
                 glow.set(id, on);
                 plugin.save(glow, "glow.yml");
-                p.sendMessage("Team-Glow " + (on ? "an" : "aus"));
+                p.sendMessage("Team-Glow " + (on ? "on" : "off"));
             }
             default -> { return false; }
         }

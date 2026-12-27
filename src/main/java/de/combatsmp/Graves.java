@@ -29,20 +29,6 @@ public class Graves implements Listener {
     Graves(CombatSMP plugin) {
         this.plugin = plugin;
         data = plugin.load("graves.yml");
-        Bukkit.getScheduler().runTaskTimer(plugin, this::ambient, 20, 10);
-    }
-
-    // Seelenflammen rund um jedes geladene Grab
-    private void ambient() {
-        for (String k : data.getKeys(false)) {
-            String[] a = k.split(",");
-            World w = Bukkit.getWorld(a[0]);
-            if (w == null) continue;
-            int x = Integer.parseInt(a[1]), y = Integer.parseInt(a[2]), z = Integer.parseInt(a[3]);
-            if (!w.isChunkLoaded(x >> 4, z >> 4)) continue;
-            w.spawnParticle(Particle.SOUL_FIRE_FLAME, x + .5, y + .3, z + .5, 3, .35, .1, .35, .005);
-            w.spawnParticle(Particle.SOUL, x + .5, y + .8, z + .5, 1, .2, .2, .2, .02);
-        }
     }
 
     private static String key(Block b) {
@@ -70,19 +56,40 @@ public class Graves implements Listener {
         ItemStack model = new ItemStack(Material.PAPER);
         model.editMeta(m -> m.setItemModel(new NamespacedKey("combatsmp", "grave")));
         Location center = b.getLocation().add(.5, .5, .5);
-        center.setYaw(Math.round(loc.getYaw() / 90f) * 90f);
+        float yaw = Math.round(loc.getYaw() / 90f) * 90f;
+        center.setYaw(yaw);
         w.spawn(center, ItemDisplay.class, d -> {
             d.setItemStack(model);
             d.addScoreboardTag(tag);
         });
-        w.spawn(b.getLocation().add(.5, 1.7, .5), TextDisplay.class, d -> {
-            d.text(Component.text("☠ " + e.getPlayer().getName(), NamedTextColor.RED));
-            d.setBillboard(Display.Billboard.CENTER);
+        var front = center.clone().getDirection().setY(0); // Vorderseite des Steins
+
+        // Kopf des Spielers schaut aus der Erde
+        ItemStack head = new ItemStack(Material.PLAYER_HEAD);
+        head.editMeta(org.bukkit.inventory.meta.SkullMeta.class, m -> m.setPlayerProfile(e.getPlayer().getPlayerProfile()));
+        Location headSpot = center.clone().add(front.clone().multiply(.08)).add(0, -.02, 0);
+        w.spawn(headSpot, ItemDisplay.class, d -> {
+            d.setItemStack(head);
+            d.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.FIXED);
+            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(),
+                    new org.joml.Quaternionf().rotateY((float) Math.PI).rotateX(.3f).rotateZ(.15f),
+                    new org.joml.Vector3f(.95f), new org.joml.Quaternionf()));
+            d.addScoreboardTag(tag);
+        });
+
+        // Name auf dem Grabstein
+        Location text = center.clone().subtract(front.clone().multiply(.17)).add(0, .2, 0);
+        w.spawn(text, TextDisplay.class, d -> {
+            d.text(Component.text(e.getPlayer().getName(), NamedTextColor.WHITE));
+            d.setBackgroundColor(Color.fromARGB(0, 0, 0, 0));
+            d.setShadowed(true);
+            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(), new org.joml.Quaternionf(),
+                    new org.joml.Vector3f(.45f), new org.joml.Quaternionf()));
             d.addScoreboardTag(tag);
         });
         w.spawnParticle(Particle.SOUL, center, 40, .3, .5, .3, .05);
         w.playSound(center, Sound.ENTITY_WITHER_SPAWN, .4f, 1.5f);
-        e.getPlayer().sendMessage(Component.text("Dein Grab: " + b.getX() + " " + b.getY() + " " + b.getZ(), NamedTextColor.YELLOW));
+        e.getPlayer().sendMessage(Component.text("Your grave: " + b.getX() + " " + b.getY() + " " + b.getZ(), NamedTextColor.YELLOW));
     }
 
     @EventHandler

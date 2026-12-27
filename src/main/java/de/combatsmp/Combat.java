@@ -25,6 +25,7 @@ public class Combat implements Listener {
     private final Map<UUID, Long> tagged = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
     private boolean lightning;
+    private final Map<UUID, Boolean> smash = new HashMap<>();
     private final Map<UUID, Long> invincible = new HashMap<>();
     private final Map<UUID, Long> frozen = new HashMap<>();
     private final Map<UUID, Float> charge = new HashMap<>();
@@ -61,7 +62,7 @@ public class Combat implements Listener {
         if (a == null || !(e.getEntity() instanceof Player victim) || a.equals(victim)) return;
         if (!canFight(a, victim)) {
             e.setCancelled(true);
-            a.sendActionBar(Component.text("Nicht einmischen: hier laeuft ein anderer Fight!", NamedTextColor.GOLD));
+            a.sendActionBar(Component.text("Stay out: that's someone else's fight!", NamedTextColor.GOLD));
         }
     }
 
@@ -71,8 +72,8 @@ public class Combat implements Listener {
             Player p = Bukkit.getPlayer(en.getKey());
             long left = (en.getValue() - now + 999) / 1000;
             if (p != null) p.sendActionBar(left > 0
-                    ? Component.text("⚔ Im Kampf: " + left + "s", NamedTextColor.RED)
-                    : Component.text("✔ Nicht mehr im Kampf", NamedTextColor.GREEN));
+                    ? Component.text("⚔ In combat: " + left + "s", NamedTextColor.RED)
+                    : Component.text("✔ No longer in combat", NamedTextColor.GREEN));
             return left <= 0;
         });
     }
@@ -87,7 +88,7 @@ public class Combat implements Listener {
     }
 
     private void deny(Player p) {
-        p.sendActionBar(Component.text("Im Kampf kannst du nicht nachfuellen!", NamedTextColor.RED));
+        p.sendActionBar(Component.text("You can't restock while in combat!", NamedTextColor.RED));
     }
 
     // Kisten und Graeber sind offen, nur limitierte Items duerfen nicht raus
@@ -150,7 +151,7 @@ public class Combat implements Listener {
     public void maceBlock(EntityDamageByEntityEvent e) {
         if (e.getDamager() instanceof Player p
                 && p.getInventory().getItemInMainHand().getType() == Material.MACE
-                && p.hasCooldown(Material.MACE)) e.setCancelled(true);
+                && isSmash(p) && p.hasCooldown(Material.MACE)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -198,7 +199,7 @@ public class Combat implements Listener {
         boolean melee = e.getDamager() instanceof Player;
         Material weapon = a.getInventory().getItemInMainHand().getType();
 
-        if (type == Abilities.Type.MACE && melee && weapon == Material.MACE) shockwave(a, victim);
+        if (type == Abilities.Type.MACE && melee && weapon == Material.MACE && isSmash(a)) shockwave(a, victim);
         if (type == Abilities.Type.SWORD && melee && weapon.name().endsWith("_SWORD")
                 && !lightning && Math.random() < 0.15) {
             a.sendActionBar(Component.text("⚡ Stormblade! ⚡", NamedTextColor.AQUA));
@@ -212,10 +213,6 @@ public class Combat implements Listener {
         if (type == Abilities.Type.AXE && melee && weapon.name().endsWith("_AXE")
                 && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.20) {
             freeze(victim);
-        }
-        if (type == Abilities.Type.TRIDENT && e.getDamager() instanceof Trident
-                && Math.random() < 0.33 && ready(a, "trident", 15)) {
-            tongue(a, victim);
         }
     }
 
@@ -293,6 +290,35 @@ public class Combat implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void tridentHit(ProjectileHitEvent e) {
+        if (!(e.getEntity() instanceof Trident t) || !(t.getShooter() instanceof Player a)
+                || !(e.getHitEntity() instanceof LivingEntity victim) || victim instanceof ArmorStand
+                || victim.equals(a) || abilities.get(a) != Abilities.Type.TRIDENT) return;
+        if (victim instanceof Player p && (!canFight(a, p)
+                || teams.teamOf(a) != null && teams.teamOf(a).equals(teams.teamOf(p)))) return;
+        if (Math.random() < 0.50) tongue(a, victim);
+    }
+
+    // ---------- Reach-Schutz ----------
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void reach(EntityDamageByEntityEvent e) {
+        if (e.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK || !(e.getDamager() instanceof Player a)
+                || a.getGameMode() == GameMode.CREATIVE
+                || a.getInventory().getItemInMainHand().getType().name().endsWith("_SPEAR")) return;
+        var box = e.getEntity().getBoundingBox();
+        Vector eye = a.getEyeLocation().toVector();
+        Vector closest = new Vector(
+                Math.max(box.getMinX(), Math.min(eye.getX(), box.getMaxX())),
+                Math.max(box.getMinY(), Math.min(eye.getY(), box.getMaxY())),
+                Math.max(box.getMinZ(), Math.min(eye.getZ(), box.getMaxZ())));
+        if (eye.distance(closest) > 3.3) e.setCancelled(true); // 3.0 + 0.3 Lag-Toleranz
+    }
+
+    private boolean isSmash(Player p) {
+        return smash.getOrDefault(p.getUniqueId(), false);
+    }
+
     private void tongue(Player a, LivingEntity victim) {
         a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_TONGUE, 2, .8f);
         a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_AMBIENT, 2, 1);
@@ -341,10 +367,38 @@ public class Combat implements Listener {
                 new Vector3f(width, width, length), new AxisAngle4f());
     }
 
+    private void earthWave(Location center) {
+        World w = center.getWorld();
+        var below = center.clone().subtract(0, .5, 0).getBlock();
+        var ground = below.getType().isSolid() ? below.getBlockData() : Material.DIRT.createBlockData();
+        for (int r = 1; r <= 6; r++) {
+            final int radius = r;
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                for (int i = 0; i < radius * 5; i++) {
+                    double angle = Math.PI * 2 * i / (radius * 5);
+                    Location spot = center.clone().add(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+                    spot.setYaw((float) (Math.random() * 360));
+                    spot.setPitch(0);
+                    w.spawnParticle(Particle.BLOCK, spot.clone().add(0, .3, 0), 8, .2, .4, .2, ground);
+                    BlockDisplay chunk = w.spawn(spot, BlockDisplay.class, d -> {
+                        d.setBlock(ground);
+                        d.setPersistent(false);
+                        d.setTeleportDuration(4);
+                        d.setTransformation(shape(.4f, .4f));
+                    });
+                    Bukkit.getScheduler().runTaskLater(plugin,
+                            () -> chunk.teleport(spot.clone().add(0, .6 + Math.random() * .8, 0)), 2);
+                    Bukkit.getScheduler().runTaskLater(plugin, () -> chunk.teleport(spot), 7);
+                    Bukkit.getScheduler().runTaskLater(plugin, chunk::remove, 12);
+                }
+            }, r);
+        }
+    }
+
     private void shockwave(Player a, LivingEntity hit) {
         var center = hit.getLocation();
         center.getWorld().spawnParticle(Particle.EXPLOSION_EMITTER, center, 2);
-        center.getWorld().spawnParticle(Particle.CLOUD, center, 150, 3, .2, 3, .15);
+        earthWave(center.clone());
         center.getWorld().playSound(center, Sound.ITEM_MACE_SMASH_GROUND_HEAVY, 2, .7f);
         for (LivingEntity near : center.getNearbyLivingEntities(6)) {
             if (near.equals(a) || near instanceof ArmorStand) continue;
@@ -365,9 +419,9 @@ public class Combat implements Listener {
     public void maceDamage(EntityDamageByEntityEvent e) {
         if (!(e.getDamager() instanceof Player a) || !(e.getEntity() instanceof Player victim)) return;
         if (a.getInventory().getItemInMainHand().getType() != Material.MACE || e.getFinalDamage() <= 0) return;
-        if (abilities.get(a) == Abilities.Type.MACE) {
+        if (abilities.get(a) == Abilities.Type.MACE && isSmash(a)) {
             double damage = 2 * (1 + (int) (Math.random() * 8)); // 1-8 Herzen
-            a.sendActionBar(Component.text("Mace: " + (int) (damage / 2) + " Herzen", NamedTextColor.GOLD));
+            a.sendActionBar(Component.text("Mace: " + (int) (damage / 2) + " hearts", NamedTextColor.GOLD));
             double absorbed = Math.min(damage, victim.getAbsorptionAmount());
             victim.setAbsorptionAmount(victim.getAbsorptionAmount() - absorbed);
             keepAlive(victim, damage - absorbed);
@@ -394,7 +448,7 @@ public class Combat implements Listener {
     }
 
     private void maceCooldown(Player p) {
-        if (p.getInventory().getItemInMainHand().getType() != Material.MACE) return;
+        if (p.getInventory().getItemInMainHand().getType() != Material.MACE || !isSmash(p)) return;
         int seconds = abilities.get(p) == Abilities.Type.MACE ? 30 : 60;
         cooldowns.put(p.getUniqueId() + "mace", System.currentTimeMillis() + seconds * 1000L);
         // einen Tick spaeter, damit der aktuelle Smash noch normal durchgeht
@@ -426,8 +480,9 @@ public class Combat implements Listener {
     private void activateTitan(Player p, double healthAfter) {
         if (healthAfter > 8 || abilities.get(p) != Abilities.Type.ARMOR || !ready(p, "titan", 180)) return;
         invincible.put(p.getUniqueId(), System.currentTimeMillis() + 10_000);
-        p.sendMessage(Component.text("Titan: 10s unverwundbar, aber du kannst nicht angreifen!", NamedTextColor.GOLD));
+        p.sendMessage(Component.text("Titan: invincible for 10s, but you can't attack!", NamedTextColor.GOLD));
         fx(p, Particle.TOTEM_OF_UNDYING, Sound.BLOCK_BEACON_ACTIVATE);
+        crackArmor(p);
         new org.bukkit.scheduler.BukkitRunnable() {
             int ticks = 0;
             @Override
@@ -443,10 +498,30 @@ public class Combat implements Listener {
         }.runTaskTimer(plugin, 1, 2);
     }
 
+    private void crackArmor(Player p) {
+        ItemStack[] armor = p.getInventory().getArmorContents();
+        for (int i = 0; i < armor.length; i++) {
+            ItemStack piece = armor[i];
+            if (piece == null || !(piece.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable meta)
+                    || meta.isUnbreakable()) continue;
+            int max = meta.hasMaxDamage() ? meta.getMaxDamage() : piece.getType().getMaxDurability();
+            if (max <= 0) continue;
+            if (meta.getDamage() + 25 >= max) armor[i] = null;
+            else {
+                meta.setDamage(meta.getDamage() + 25);
+                piece.setItemMeta(meta);
+            }
+        }
+        p.getInventory().setArmorContents(armor);
+        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_ITEM_BREAK, 1.5f, .8f);
+    }
+
     // ---------- Frostbite ----------
     @EventHandler(ignoreCancelled = true)
     public void charge(io.papermc.paper.event.player.PrePlayerAttackEntityEvent e) {
-        charge.put(e.getPlayer().getUniqueId(), e.getPlayer().getAttackCooldown());
+        Player p = e.getPlayer();
+        charge.put(p.getUniqueId(), p.getAttackCooldown());
+        smash.put(p.getUniqueId(), p.getFallDistance() > 1.5f && !p.isGliding());
     }
 
     private void freeze(LivingEntity victim) {
@@ -454,7 +529,7 @@ public class Combat implements Listener {
         if (victim instanceof Player p) {
             p.clearActiveItem(); // bricht Essen und Blocken ab
             p.closeInventory();
-            p.sendActionBar(Component.text("❄ Eingefroren! ❄", NamedTextColor.AQUA));
+            p.sendActionBar(Component.text("❄ Frozen! ❄", NamedTextColor.AQUA));
         }
         victim.setFreezeTicks(victim.getMaxFreezeTicks());
         if (!(victim instanceof Player)) victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 9));
@@ -525,47 +600,60 @@ public class Combat implements Listener {
     private void meteor(Player a, LivingEntity victim) {
         a.sendActionBar(Component.text("☄ Meteor! ☄", NamedTextColor.GOLD));
         World w = victim.getWorld();
-        Location start = victim.getLocation().add(6, 14, 6);
+        Location start = a.getEyeLocation().add(a.getLocation().getDirection().multiply(1.2)).add(0, 1.2, 0);
+        Material[] blocks = {Material.MAGMA_BLOCK, Material.BLACKSTONE, Material.SHROOMLIGHT,
+                Material.BLACKSTONE, Material.MAGMA_BLOCK, Material.NETHERRACK};
         List<BlockDisplay> rock = new ArrayList<>();
-        for (Material m : new Material[]{Material.MAGMA_BLOCK, Material.BLACKSTONE, Material.SHROOMLIGHT}) {
-            float size = m == Material.MAGMA_BLOCK ? 1.3f : m == Material.BLACKSTONE ? 1.0f : .8f;
-            Location l = start.clone();
-            l.setYaw(rock.size() * 30);
-            l.setPitch(rock.size() * 30);
-            rock.add(w.spawn(l, BlockDisplay.class, d -> {
+        for (int i = 0; i < blocks.length; i++) {
+            Material m = blocks[i];
+            float size = i < 3 ? 1.0f - i * .1f : .35f; // Kern und kreisende Brocken
+            rock.add(w.spawn(start, BlockDisplay.class, d -> {
                 d.setBlock(m.createBlockData());
                 d.setBrightness(new Display.Brightness(15, 15));
                 d.setPersistent(false);
-                d.setTeleportDuration(1);
+                d.setTeleportDuration(2);
                 d.setTransformation(new Transformation(new Vector3f(-size / 2), new AxisAngle4f(),
                         new Vector3f(size), new AxisAngle4f()));
             }));
         }
         w.playSound(start, Sound.ENTITY_BLAZE_SHOOT, 3, .5f);
+        w.playSound(start, Sound.ITEM_FIRECHARGE_USE, 3, .6f);
+        w.spawnParticle(Particle.FLAME, start, 80, .3, .3, .3, .2);
+        int duration = (int) Math.max(12, Math.min(35, start.distance(victim.getLocation())));
         new org.bukkit.scheduler.BukkitRunnable() {
             int ticks = 0;
-            Location target = victim.getLocation();
+            Location target = victim.getLocation().add(0, 1, 0);
             @Override
             public void run() {
                 if (victim.isValid() && victim.getWorld().equals(w)) target = victim.getLocation().add(0, 1, 0);
-                double progress = ++ticks / 14.0;
-                Vector way = target.toVector().subtract(start.toVector()).multiply(progress);
-                Location now = start.clone().add(way);
-                for (BlockDisplay d : rock) {
+                double progress = ++ticks / (double) duration;
+                Location now = start.clone().add(target.toVector().subtract(start.toVector()).multiply(progress));
+                now.add(0, Math.sin(Math.PI * progress) * 3, 0); // Bogen
+                for (int i = 0; i < rock.size(); i++) {
                     Location l = now.clone();
-                    l.setYaw(d.getLocation().getYaw() + 25);
-                    l.setPitch(d.getLocation().getPitch() + 15);
-                    d.teleport(l);
+                    if (i >= 3) {
+                        double angle = ticks * .7 + i * 2.1;
+                        l.add(Math.cos(angle), Math.sin(angle * 1.3) * .7, Math.sin(angle));
+                    }
+                    l.setYaw(ticks * 28 + i * 40);
+                    l.setPitch(ticks * 17 + i * 30);
+                    rock.get(i).teleport(l);
                 }
-                w.spawnParticle(Particle.FLAME, now, 40, .4, .4, .4, .05);
-                w.spawnParticle(Particle.LARGE_SMOKE, now, 12, .3, .3, .3, .02);
-                w.spawnParticle(Particle.LAVA, now, 4);
-                if (ticks < 14) return;
+                for (int i = 0; i < 2; i++) {
+                    double angle = ticks * .9 + i * Math.PI;
+                    w.spawnParticle(Particle.SOUL_FIRE_FLAME,
+                            now.clone().add(Math.cos(angle) * .9, Math.sin(angle) * .9, 0), 3, .05, .05, .05, 0);
+                }
+                w.spawnParticle(Particle.FLAME, now, 30, .35, .35, .35, .03);
+                w.spawnParticle(Particle.CAMPFIRE_COSY_SMOKE, now, 3, .2, .2, .2, .01);
+                w.spawnParticle(Particle.LAVA, now, 3);
+                if (ticks < duration) return;
                 cancel();
                 rock.forEach(Entity::remove);
                 w.spawnParticle(Particle.EXPLOSION_EMITTER, target, 2);
-                w.spawnParticle(Particle.FLAME, target, 150, .3, .3, .3, .35);
-                w.playSound(target, Sound.ENTITY_GENERIC_EXPLODE, 2, .7f);
+                w.spawnParticle(Particle.FLAME, target, 200, .3, .3, .3, .4);
+                w.spawnParticle(Particle.LAVA, target, 40, .8, .3, .8);
+                w.playSound(target, Sound.ENTITY_GENERIC_EXPLODE, 2, .6f);
                 trueDamage(a, victim, 4); // 2 Herzen
             }
         }.runTaskTimer(plugin, 1, 1);
@@ -575,7 +663,7 @@ public class Combat implements Listener {
     public void pearl(PlayerLaunchProjectileEvent e) {
         if (e.getProjectile() instanceof EnderPearl) {
             e.setCancelled(true);
-            e.getPlayer().sendActionBar(Component.text("Enderperlen sind deaktiviert!", NamedTextColor.RED));
+            e.getPlayer().sendActionBar(Component.text("Ender pearls are disabled!", NamedTextColor.RED));
         }
     }
 
@@ -608,7 +696,7 @@ public class Combat implements Listener {
         boolean left = reason == PlayerQuitEvent.QuitReason.DISCONNECTED || reason == PlayerQuitEvent.QuitReason.TIMED_OUT;
         if (left && !Bukkit.isStopping() && tagged.containsKey(p.getUniqueId())) {
             p.setHealth(0);
-            Bukkit.broadcast(Component.text(p.getName() + " hat sich im Kampf ausgeloggt!", NamedTextColor.RED));
+            Bukkit.broadcast(Component.text(p.getName() + " logged out during combat!", NamedTextColor.RED));
         }
     }
 
@@ -627,7 +715,7 @@ public class Combat implements Listener {
             // Gegnerteam ist ausgeloescht: Sieger sind sofort raus aus dem Combat
             for (Player winner : Bukkit.getOnlinePlayers()) {
                 if (!side(winner).equals(fight.enemy()) || tagged.remove(winner.getUniqueId()) == null) continue;
-                winner.sendActionBar(Component.text("✔ Fight gewonnen, du bist raus aus dem Combat!", NamedTextColor.GREEN));
+                winner.sendActionBar(Component.text("✔ Fight won, you're out of combat!", NamedTextColor.GREEN));
                 winner.playSound(winner.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
             }
         }
