@@ -1,0 +1,11 @@
+name: CombatSMP
+version: '1.0'
+main: de.combatsmp.CombatSMP
+api-version: '1.21'
+commands:
+  teams:
+    description: Teams verwalten
+    usage: /teams <create|invite|accept|leave> [name]
+  ability:
+    description: Faehigkeit waehlen
+    usage: /ability
