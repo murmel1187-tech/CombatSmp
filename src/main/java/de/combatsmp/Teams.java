@@ -15,9 +15,37 @@ public class Teams implements Listener, CommandExecutor {
     private final YamlConfiguration data;
     private final Map<UUID, String> invites = new HashMap<>();
 
-    Teams(CombatSMP plugin) { this.plugin = plugin; data = plugin.load("teams.yml"); }
+    private final YamlConfiguration glow;
+    private final fr.skytasul.glowingentities.GlowingEntities glowing;
 
-    private String teamOf(Player p) {
+    Teams(CombatSMP plugin) {
+        this.plugin = plugin;
+        data = plugin.load("teams.yml");
+        glow = plugin.load("glow.yml");
+        glowing = new fr.skytasul.glowingentities.GlowingEntities(plugin);
+        Bukkit.getScheduler().runTaskTimer(plugin, this::update, 20, 20);
+    }
+
+    private void update() {
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            apply(viewer);
+            String mine = teamOf(viewer);
+            boolean on = glow.getBoolean(viewer.getUniqueId().toString());
+            for (Player other : Bukkit.getOnlinePlayers()) {
+                if (other.equals(viewer)) continue;
+                try {
+                    if (on && mine != null && mine.equals(teamOf(other))) glowing.setGlowing(other, viewer);
+                    else glowing.unsetGlowing(other, viewer);
+                } catch (ReflectiveOperationException ex) {
+                    plugin.getLogger().warning("Glow fehlgeschlagen: " + ex.getMessage());
+                }
+            }
+        }
+    }
+
+    Combat combat;
+
+    String teamOf(Player p) {
         for (String t : data.getKeys(false))
             if (data.getStringList(t).contains(p.getUniqueId().toString())) return t;
         return null;
@@ -25,18 +53,20 @@ public class Teams implements Listener, CommandExecutor {
 
     private void apply(Player p) {
         var board = Bukkit.getScoreboardManager().getMainScoreboard();
-        var old = board.getEntryTeam(p.getName());
-        if (old != null && old.getName().startsWith("cs_")) old.removeEntry(p.getName());
         String name = teamOf(p);
+        var current = board.getEntryTeam(p.getName());
         Component shown = Component.text(p.getName());
         if (name != null) {
             var team = board.getTeam("cs_" + name);
             if (team == null) team = board.registerNewTeam("cs_" + name);
             Component prefix = Component.text("[" + name + "] ", NamedTextColor.AQUA);
             team.prefix(prefix);
+            team.color(NamedTextColor.AQUA);
             team.setAllowFriendlyFire(false);
-            team.addEntry(p.getName());
+            if (!team.equals(current)) team.addEntry(p.getName());
             shown = prefix.append(Component.text(p.getName(), NamedTextColor.WHITE));
+        } else if (current != null && current.getName().startsWith("cs_")) {
+            current.removeEntry(p.getName());
         }
         p.displayName(shown);
         p.playerListName(shown);
@@ -51,6 +81,10 @@ public class Teams implements Listener, CommandExecutor {
         String mine = teamOf(p);
         String arg = args.length > 1 ? args[1] : "";
         String id = p.getUniqueId().toString();
+        if (combat.inCombat(p) && !args[0].equalsIgnoreCase("glow")) {
+            p.sendMessage("Im Kampf kannst du dein Team nicht aendern.");
+            return true;
+        }
         switch (args[0].toLowerCase()) {
             case "create" -> {
                 if (mine != null) p.sendMessage("Du bist schon in einem Team.");
@@ -88,6 +122,12 @@ public class Teams implements Listener, CommandExecutor {
                     data.set(mine, members.isEmpty() ? null : members);
                     finish(p, "Team verlassen.");
                 }
+            }
+            case "glow" -> {
+                boolean on = !glow.getBoolean(id);
+                glow.set(id, on);
+                plugin.save(glow, "glow.yml");
+                p.sendMessage("Team-Glow " + (on ? "an" : "aus"));
             }
             default -> { return false; }
         }

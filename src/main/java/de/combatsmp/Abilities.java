@@ -15,15 +15,15 @@ import java.util.List;
 
 public class Abilities implements Listener, CommandExecutor {
     enum Type {
-        MACE(Material.MACE, "Meteor", "Mace-Cooldown 30s statt 60s + Schockwelle"),
-        SWORD(Material.DIAMOND_SWORD, "Blutdurst", "Jeder 4. Schwerthit heilt 1 Herz"),
-        SHIELD(Material.SHIELD, "Bollwerk", "Blocken: Rueckstoss + Resistenz (10s CD)"),
-        CROSSBOW(Material.CROSSBOW, "Donnerbolzen", "Treffer: Blitz + Slowness (15s CD)"),
-        TRIDENT(Material.TRIDENT, "Poseidon", "Treffer: zieht Gegner zu dir (15s CD)"),
-        ARMOR(Material.DIAMOND_CHESTPLATE, "Titan", "+2 Herzen, Notschild bei wenig HP (60s CD)");
+        MACE("Meteor", "Mace cooldown 30s + shockwave"),
+        SWORD("Stormblade", "15% chance: lightning, 3.5 hearts"),
+        SHIELD("Bulwark", "Block: knockback + resistance (10s)"),
+        CROSSBOW("Thunderbolt", "Hit: lightning effect + slowness (15s)"),
+        TRIDENT("Frog Tongue", "Throw: pull your enemy to you (15s)"),
+        ARMOR("Titan", "+2 hearts, emergency shield (60s)");
 
-        final Material icon; final String title, info;
-        Type(Material i, String t, String d) { icon = i; title = t; info = d; }
+        final String title, info;
+        Type(String t, String d) { title = t; info = d; }
     }
 
     private static class Menu implements InventoryHolder {
@@ -41,16 +41,23 @@ public class Abilities implements Listener, CommandExecutor {
         return s == null ? null : Type.valueOf(s);
     }
 
-    private void open(Player p) {
+    private static final int[] SLOTS = {10, 11, 12, 14, 15, 16};
+
+    void open(Player p) {
         Menu menu = new Menu();
-        menu.inv = Bukkit.createInventory(menu, 9, Component.text("Waehle deine Faehigkeit"));
+        menu.inv = Bukkit.createInventory(menu, 27, Component.text("✦ Choose your Ability ✦", NamedTextColor.DARK_PURPLE));
+        ItemStack pane = new ItemStack(Material.PURPLE_STAINED_GLASS_PANE);
+        pane.editMeta(m -> m.setHideTooltip(true));
+        for (int i = 0; i < 27; i++) menu.inv.setItem(i, pane);
         for (Type t : Type.values()) {
-            ItemStack item = new ItemStack(t.icon);
+            ItemStack item = new ItemStack(Material.PAPER);
             item.editMeta(m -> {
+                m.setItemModel(new NamespacedKey("combatsmp", t.name().toLowerCase()));
                 m.displayName(Component.text(t.title, NamedTextColor.GOLD));
-                m.lore(List.of(Component.text(t.info, NamedTextColor.GRAY)));
+                m.lore(List.of(Component.text(t.info, NamedTextColor.GRAY),
+                        Component.text("Click to choose", NamedTextColor.GREEN)));
             });
-            menu.inv.addItem(item);
+            menu.inv.setItem(SLOTS[t.ordinal()], item);
         }
         p.openInventory(menu.inv);
     }
@@ -60,10 +67,21 @@ public class Abilities implements Listener, CommandExecutor {
     }
 
     @EventHandler
+    public void respawn(com.destroystokyo.paper.event.player.PlayerPostRespawnEvent e) {
+        if (get(e.getPlayer()) != null) applyHealth(e.getPlayer());
+    }
+
+    @EventHandler
     public void join(PlayerJoinEvent e) {
         Player p = e.getPlayer();
         if (get(p) != null) applyHealth(p);
-        else Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline()) open(p); }, 20);
+        else {
+            p.showTitle(net.kyori.adventure.title.Title.title(
+                    Component.text("COMBAT SMP", NamedTextColor.DARK_PURPLE),
+                    Component.text("Choose your power", NamedTextColor.GOLD)));
+            p.playSound(p.getLocation(), Sound.BLOCK_END_PORTAL_SPAWN, .6f, 1.4f);
+            Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline()) open(p); }, 60);
+        }
     }
 
     @EventHandler
@@ -71,14 +89,19 @@ public class Abilities implements Listener, CommandExecutor {
         if (!(e.getInventory().getHolder() instanceof Menu)) return;
         e.setCancelled(true);
         Player p = (Player) e.getWhoClicked();
-        int slot = e.getRawSlot();
-        if (get(p) != null || slot < 0 || slot >= Type.values().length) return;
-        Type t = Type.values()[slot];
+        int index = -1;
+        for (int i = 0; i < SLOTS.length; i++) if (SLOTS[i] == e.getRawSlot()) index = i;
+        if (index < 0) return;
+        Type t = Type.values()[index];
+        if (get(p) != null) {
+            // Wechsel nur mit Ability Reset, und nur auf eine andere Faehigkeit
+            if (get(p) == t || !Items.takeReset(p)) return;
+        }
         data.set(p.getUniqueId().toString(), t.name());
         plugin.save(data, "abilities.yml");
         applyHealth(p);
         Bukkit.getScheduler().runTask(plugin, () -> p.closeInventory());
-        p.sendMessage(Component.text("Faehigkeit gewaehlt: " + t.title, NamedTextColor.GREEN));
+        p.sendMessage(Component.text("Ability: " + t.title, NamedTextColor.GREEN));
         p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 60, .5, .8, .5, .2);
         p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
     }
@@ -99,7 +122,7 @@ public class Abilities implements Listener, CommandExecutor {
             open(target);
         } else if (s instanceof Player p) {
             if (get(p) == null) open(p);
-            else p.sendMessage("Deine Faehigkeit: " + get(p).title + " (nur ein Admin kann sie zuruecksetzen)");
+            else p.sendMessage("Deine Faehigkeit: " + get(p).title + " (Wechsel nur mit Ability Reset)");
         }
         return true;
     }

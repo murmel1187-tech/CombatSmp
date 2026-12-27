@@ -18,12 +18,41 @@ public class Combat implements Listener {
     private final Abilities abilities;
     private final Map<UUID, Long> tagged = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
-    private final Map<UUID, Integer> swordHits = new HashMap<>();
+    private boolean lightning;
 
-    Combat(CombatSMP plugin, Abilities abilities) {
+    private final Teams teams;
+    private record Fight(String enemy, long until) {}
+    private final Map<String, Fight> fights = new HashMap<>();
+
+    Combat(CombatSMP plugin, Abilities abilities, Teams teams) {
+        this.teams = teams;
         this.plugin = plugin;
         this.abilities = abilities;
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20, 20);
+    }
+
+    // Eine Seite ist ein Team oder ein einzelner Spieler ohne Team
+    private String side(Player p) {
+        String team = teams.teamOf(p);
+        return team != null ? "team:" + team : p.getUniqueId().toString();
+    }
+
+    private boolean canFight(Player a, Player b) {
+        long now = System.currentTimeMillis();
+        fights.values().removeIf(f -> f.until() <= now);
+        String x = side(a), y = side(b);
+        Fight fx = fights.get(x), fy = fights.get(y);
+        return (fx == null || fx.enemy().equals(y)) && (fy == null || fy.enemy().equals(x));
+    }
+
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
+    public void thirdParty(EntityDamageByEntityEvent e) {
+        Player a = attacker(e.getDamager());
+        if (a == null || !(e.getEntity() instanceof Player victim) || a.equals(victim)) return;
+        if (!canFight(a, victim)) {
+            e.setCancelled(true);
+            a.sendActionBar(Component.text("Nicht einmischen: hier laeuft ein anderer Fight!", NamedTextColor.GOLD));
+        }
     }
 
     private void tick() {
@@ -36,6 +65,10 @@ public class Combat implements Listener {
                     : Component.text("✔ Nicht mehr im Kampf", NamedTextColor.GREEN));
             return left <= 0;
         });
+    }
+
+    boolean inCombat(Player p) {
+        return tagged.getOrDefault(p.getUniqueId(), 0L) > System.currentTimeMillis();
     }
 
     private boolean ready(Player p, String key, int seconds) {
@@ -76,6 +109,11 @@ public class Combat implements Listener {
         long until = System.currentTimeMillis() + 60_000;
         tagged.put(a.getUniqueId(), until);
         tagged.put(victim.getUniqueId(), until);
+        String x = side(a), y = side(victim);
+        if (!x.equals(y)) {
+            fights.put(x, new Fight(y, until));
+            fights.put(y, new Fight(x, until));
+        }
 
         boolean melee = e.getDamager() instanceof Player;
         Material weapon = a.getInventory().getItemInMainHand().getType();
@@ -99,16 +137,15 @@ public class Combat implements Listener {
             if (type == Abilities.Type.MACE) {
                 fx(victim, Particle.EXPLOSION, Sound.ITEM_MACE_SMASH_GROUND_HEAVY);
                 for (Player near : victim.getLocation().getNearbyPlayers(4))
-                    if (!near.equals(a) && !near.equals(victim)) near.setVelocity(new Vector(0, .8, 0));
+                    if (!near.equals(a) && !near.equals(victim) && canFight(a, near)) near.setVelocity(new Vector(0, .8, 0));
             }
             maceCooldown(a);
         }
         if (blocked || type == null) return;
 
         if (type == Abilities.Type.SWORD && melee && weapon.name().endsWith("_SWORD")
-                && swordHits.merge(a.getUniqueId(), 1, Integer::sum) % 4 == 0) {
-            a.heal(2);
-            fx(a, Particle.HEART, Sound.ENTITY_PLAYER_LEVELUP);
+                && !lightning && Math.random() < 0.15) {
+            Bukkit.getScheduler().runTask(plugin, () -> strike(a, victim));
         }
         if (type == Abilities.Type.CROSSBOW && e.getDamager() instanceof AbstractArrow arrow
                 && arrow.getWeapon() != null && arrow.getWeapon().getType() == Material.CROSSBOW
@@ -116,13 +153,51 @@ public class Combat implements Listener {
             victim.getWorld().strikeLightningEffect(victim.getLocation());
             victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 1));
         }
-        boolean trident = e.getDamager() instanceof Trident || (melee && weapon == Material.TRIDENT);
-        if (type == Abilities.Type.TRIDENT && trident && ready(a, "trident", 15)) {
-            Vector pull = a.getLocation().toVector().subtract(victim.getLocation().toVector());
-            if (pull.lengthSquared() > 0)
-                Bukkit.getScheduler().runTask(plugin, () -> victim.setVelocity(pull.normalize().multiply(1.3).setY(.5)));
-            fx(victim, Particle.ELECTRIC_SPARK, Sound.ITEM_TRIDENT_THUNDER);
+        if (type == Abilities.Type.TRIDENT && e.getDamager() instanceof Trident && ready(a, "trident", 15)) {
+            tongue(a, victim);
         }
+    }
+
+    // 7 Schaden = 3,5 Herzen, ignoriert Ruestung
+    private void strike(Player a, Player victim) {
+        if (victim.isDead() || !victim.isOnline()) return;
+        victim.getWorld().strikeLightningEffect(victim.getLocation());
+        double damage = 7;
+        double absorbed = Math.min(damage, victim.getAbsorptionAmount());
+        victim.setAbsorptionAmount(victim.getAbsorptionAmount() - absorbed);
+        damage -= absorbed;
+        if (damage < victim.getHealth()) {
+            victim.setHealth(victim.getHealth() - damage);
+            victim.playHurtAnimation(0);
+        } else {
+            lightning = true;
+            victim.setNoDamageTicks(0);
+            victim.damage(1000, a);
+            lightning = false;
+        }
+    }
+
+    private void tongue(Player a, Player victim) {
+        a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_TONGUE, 2, 1);
+        var pink = new Particle.DustOptions(Color.fromRGB(230, 90, 130), 1.4f);
+        new org.bukkit.scheduler.BukkitRunnable() {
+            int ticks = 0;
+            @Override
+            public void run() {
+                if (++ticks > 10 || !a.isOnline() || !victim.isOnline() || victim.isDead()
+                        || !a.getWorld().equals(victim.getWorld())) { cancel(); return; }
+                var from = a.getLocation().add(0, 1.3, 0);
+                Vector line = victim.getLocation().add(0, 1, 0).toVector().subtract(from.toVector());
+                for (double d = 0; d < 1; d += 0.04)
+                    a.getWorld().spawnParticle(Particle.DUST, from.clone().add(line.clone().multiply(d)), 1, pink);
+                if (ticks == 2) {
+                    Vector pull = a.getLocation().toVector().subtract(victim.getLocation().toVector());
+                    double distance = pull.length();
+                    if (distance > 1)
+                        victim.setVelocity(pull.normalize().multiply(Math.min(2.2, 0.5 + distance * 0.1)).setY(.5));
+                }
+            }
+        }.runTaskTimer(plugin, 1, 1);
     }
 
     private void maceCooldown(Player p) {
@@ -159,8 +234,8 @@ public class Combat implements Listener {
         Material m = e.getItem().getType();
         if (m != Material.ENCHANTED_GOLDEN_APPLE) return;
         Player p = e.getPlayer();
-        if (!ready(p, "gap", 60)) { e.setCancelled(true); return; }
-        Bukkit.getScheduler().runTask(plugin, () -> p.setCooldown(m, 1200));
+        if (!ready(p, "gap", 180)) { e.setCancelled(true); return; }
+        Bukkit.getScheduler().runTask(plugin, () -> p.setCooldown(m, 3600));
     }
 
     // Cooldowns ueberleben auch ein Relog
@@ -189,6 +264,15 @@ public class Combat implements Listener {
 
     @EventHandler
     public void death(PlayerDeathEvent e) {
-        tagged.remove(e.getPlayer().getUniqueId());
+        Player dead = e.getPlayer();
+        tagged.remove(dead.getUniqueId());
+        // Fight vorbei, wenn von dieser Seite keiner mehr kaempft
+        String s = side(dead);
+        boolean stillFighting = Bukkit.getOnlinePlayers().stream()
+                .anyMatch(p -> tagged.containsKey(p.getUniqueId()) && side(p).equals(s));
+        if (!stillFighting) {
+            fights.remove(s);
+            fights.values().removeIf(f -> f.enemy().equals(s));
+        }
     }
 }

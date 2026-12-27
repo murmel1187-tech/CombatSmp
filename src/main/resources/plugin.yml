@@ -5,7 +5,7 @@ api-version: '1.21'
 commands:
   teams:
     description: Teams verwalten
-    usage: /teams <create|invite|accept|leave> [name]
+    usage: /teams <create|invite|accept|leave|glow> [name]
   ability:
     description: Faehigkeit waehlen
     usage: /ability

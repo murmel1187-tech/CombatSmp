@@ -11,10 +11,12 @@ public class CombatSMP extends JavaPlugin {
         getDataFolder().mkdirs();
         Abilities abilities = new Abilities(this);
         Teams teams = new Teams(this);
-        Combat combat = new Combat(this, abilities);
+        Combat combat = new Combat(this, abilities, teams);
+        teams.combat = combat;
         Limits limits = new Limits(this);
         Graves graves = new Graves(this);
-        for (var l : new org.bukkit.event.Listener[]{abilities, teams, combat, limits, graves})
+        Items items = new Items(this, abilities);
+        for (var l : new org.bukkit.event.Listener[]{abilities, teams, combat, limits, graves, items})
             getServer().getPluginManager().registerEvents(l, this);
         getCommand("ability").setExecutor(abilities);
         getCommand("teams").setExecutor(teams);
