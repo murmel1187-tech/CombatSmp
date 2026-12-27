@@ -52,6 +52,7 @@ public class Limits implements Listener {
 
     private int limit(ItemStack item, Enchantment e, int level) {
         if (item.getType() == Material.MACE && !e.equals(Enchantment.UNBREAKING) && !e.equals(Enchantment.MENDING)) return 0;
+        if (e.equals(Enchantment.FLAME) || e.equals(Enchantment.FIRE_ASPECT)) return 0;
         if (e.equals(Enchantment.PROTECTION)) return Math.min(level, 4);
         if (e.equals(Enchantment.SHARPNESS)) return Math.min(level, 5);
         return level;

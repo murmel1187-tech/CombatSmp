@@ -7,10 +7,15 @@ import org.bukkit.*;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.entity.*;
+import org.bukkit.event.inventory.*;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.event.player.*;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
+import org.bukkit.util.Transformation;
+import org.joml.AxisAngle4f;
+import org.joml.Vector3f;
 import java.util.*;
 
 public class Combat implements Listener {
@@ -19,6 +24,7 @@ public class Combat implements Listener {
     private final Map<UUID, Long> tagged = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
     private boolean lightning;
+    private final Map<UUID, Long> launched = new HashMap<>();
 
     private final Teams teams;
     private record Fight(String enemy, long until) {}
@@ -71,6 +77,45 @@ public class Combat implements Listener {
         return tagged.getOrDefault(p.getUniqueId(), 0L) > System.currentTimeMillis();
     }
 
+    private static boolean limited(Material m) {
+        return m == Material.EXPERIENCE_BOTTLE || m == Material.COBWEB
+                || m == Material.GOLDEN_APPLE || m == Material.ENCHANTED_GOLDEN_APPLE;
+    }
+
+    private void deny(Player p) {
+        p.sendActionBar(Component.text("Im Kampf kannst du nicht nachfuellen!", NamedTextColor.RED));
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void noContainer(InventoryOpenEvent e) {
+        if (e.getPlayer() instanceof Player p && inCombat(p)) { e.setCancelled(true); deny(p); }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void noPickup(EntityPickupItemEvent e) {
+        if (e.getEntity() instanceof Player p && inCombat(p) && limited(e.getItem().getItemStack().getType()))
+            e.setCancelled(true);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void noCraft(CraftItemEvent e) {
+        if (e.getWhoClicked() instanceof Player p && inCombat(p) && limited(e.getRecipe().getResult().getType())) {
+            e.setCancelled(true);
+            deny(p);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void noBundle(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player p) || !inCombat(p)) return;
+        ItemStack current = e.getCurrentItem();
+        if (e.getCursor().getType().name().endsWith("BUNDLE")
+                || current != null && current.getType().name().endsWith("BUNDLE")) {
+            e.setCancelled(true);
+            deny(p);
+        }
+    }
+
     private boolean ready(Player p, String key, int seconds) {
         long now = System.currentTimeMillis();
         String k = p.getUniqueId() + key;
@@ -106,9 +151,14 @@ public class Combat implements Listener {
         Player a = attacker(e.getDamager());
         if (a == null || a.equals(victim)) return;
 
-        long until = System.currentTimeMillis() + 60_000;
+        long until = System.currentTimeMillis() + 180_000;
         tagged.put(a.getUniqueId(), until);
         tagged.put(victim.getUniqueId(), until);
+        // offene Kisten beim Kampfbeginn schliessen
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            for (Player p : new Player[]{a, victim})
+                if (p.getOpenInventory().getType() != InventoryType.CRAFTING) p.closeInventory();
+        });
         String x = side(a), y = side(victim);
         if (!x.equals(y)) {
             fights.put(x, new Fight(y, until));
@@ -134,11 +184,7 @@ public class Combat implements Listener {
 
         Abilities.Type type = abilities.get(a);
         if (melee && weapon == Material.MACE) {
-            if (type == Abilities.Type.MACE) {
-                fx(victim, Particle.EXPLOSION, Sound.ITEM_MACE_SMASH_GROUND_HEAVY);
-                for (Player near : victim.getLocation().getNearbyPlayers(4))
-                    if (!near.equals(a) && !near.equals(victim) && canFight(a, near)) near.setVelocity(new Vector(0, .8, 0));
-            }
+            if (type == Abilities.Type.MACE) shockwave(a, victim);
             maceCooldown(a);
         }
         if (blocked || type == null) return;
@@ -153,7 +199,8 @@ public class Combat implements Listener {
             victim.getWorld().strikeLightningEffect(victim.getLocation());
             victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 1));
         }
-        if (type == Abilities.Type.TRIDENT && e.getDamager() instanceof Trident && ready(a, "trident", 15)) {
+        if (type == Abilities.Type.TRIDENT && e.getDamager() instanceof Trident
+                && Math.random() < 0.33 && ready(a, "trident", 15)) {
             tongue(a, victim);
         }
     }
@@ -178,31 +225,106 @@ public class Combat implements Listener {
     }
 
     private void tongue(Player a, Player victim) {
-        a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_TONGUE, 2, 1);
-        var pink = new Particle.DustOptions(Color.fromRGB(230, 90, 130), 1.4f);
+        a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_TONGUE, 2, .8f);
+        a.getWorld().playSound(a.getLocation(), Sound.ENTITY_FROG_AMBIENT, 2, 1);
+        BlockDisplay tongue = a.getWorld().spawn(a.getEyeLocation(), BlockDisplay.class, d -> {
+            d.setBlock(Material.PINK_CONCRETE.createBlockData());
+            d.setPersistent(false);
+            d.setTransformation(shape(0.01f, .25f));
+        });
+        BlockDisplay tip = a.getWorld().spawn(a.getEyeLocation(), BlockDisplay.class, d -> {
+            d.setBlock(Material.PINK_WOOL.createBlockData());
+            d.setPersistent(false);
+            d.setTransformation(shape(.5f, .5f));
+        });
         new org.bukkit.scheduler.BukkitRunnable() {
             int ticks = 0;
             @Override
             public void run() {
-                if (++ticks > 10 || !a.isOnline() || !victim.isOnline() || victim.isDead()
-                        || !a.getWorld().equals(victim.getWorld())) { cancel(); return; }
-                var from = a.getLocation().add(0, 1.3, 0);
-                Vector line = victim.getLocation().add(0, 1, 0).toVector().subtract(from.toVector());
-                for (double d = 0; d < 1; d += 0.04)
-                    a.getWorld().spawnParticle(Particle.DUST, from.clone().add(line.clone().multiply(d)), 1, pink);
-                if (ticks == 2) {
-                    Vector pull = a.getLocation().toVector().subtract(victim.getLocation().toVector());
-                    double distance = pull.length();
-                    if (distance > 1)
-                        victim.setVelocity(pull.normalize().multiply(Math.min(2.2, 0.5 + distance * 0.1)).setY(.5));
+                if (++ticks > 16 || !a.isOnline() || !victim.isOnline() || victim.isDead()
+                        || !a.getWorld().equals(victim.getWorld())) {
+                    tongue.remove();
+                    tip.remove();
+                    cancel();
+                    return;
+                }
+                var mouth = a.getEyeLocation().add(0, -.3, 0);
+                Vector line = victim.getLocation().add(0, 1, 0).toVector().subtract(mouth.toVector());
+                double length = line.length() * Math.min(1, ticks / 4.0); // Zunge schiesst raus
+                if (length < .1) return;
+                Vector dir = line.normalize();
+                var base = mouth.clone().setDirection(dir);
+                tongue.teleport(base);
+                tongue.setTransformation(shape((float) length, .25f));
+                tip.teleport(base.clone().add(dir.clone().multiply(length)));
+                if (ticks >= 5 && ticks % 2 == 1) {
+                    double distance = victim.getLocation().distance(a.getLocation());
+                    if (distance > 2.5)
+                        victim.setVelocity(a.getLocation().toVector().subtract(victim.getLocation().toVector())
+                                .normalize().multiply(Math.min(1.6, .3 + distance * .08)).setY(.35));
                 }
             }
         }.runTaskTimer(plugin, 1, 1);
     }
 
+    private static Transformation shape(float length, float width) {
+        return new Transformation(new Vector3f(-width / 2, -width / 2, 0), new AxisAngle4f(),
+                new Vector3f(width, width, length), new AxisAngle4f());
+    }
+
+    private void shockwave(Player a, Player victim) {
+        var center = victim.getLocation();
+        center.getWorld().spawnParticle(Particle.EXPLOSION_EMITTER, center, 2);
+        center.getWorld().spawnParticle(Particle.CLOUD, center, 150, 3, .2, 3, .15);
+        center.getWorld().playSound(center, Sound.ITEM_MACE_SMASH_GROUND_HEAVY, 2, .7f);
+        for (Player near : center.getNearbyPlayers(6)) {
+            if (near.equals(a) || near.getGameMode() == GameMode.SPECTATOR) continue;
+            String team = teams.teamOf(a);
+            if (team != null && team.equals(teams.teamOf(near))) continue;
+            if (!canFight(a, near)) continue;
+            double closeness = 1 - Math.min(6, near.getLocation().distance(center)) / 6;
+            double up = 0.92 + 0.45 * closeness; // ca. 5 bis 10 Bloecke
+            launched.put(near.getUniqueId(), System.currentTimeMillis() + 8000);
+            Bukkit.getScheduler().runTask(plugin, () -> near.setVelocity(new Vector(0, up, 0)));
+        }
+    }
+
+    // Maces (und der Sturz nach der Schockwelle) toeten nie: Minimum 0,5 Herzen
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void maceDamage(EntityDamageByEntityEvent e) {
+        if (!(e.getDamager() instanceof Player a) || !(e.getEntity() instanceof Player victim)) return;
+        if (a.getInventory().getItemInMainHand().getType() != Material.MACE || e.getFinalDamage() <= 0) return;
+        if (abilities.get(a) == Abilities.Type.MACE) {
+            double damage = 2 * (1 + (int) (Math.random() * 8)); // 1-8 Herzen
+            a.sendActionBar(Component.text("Mace: " + (int) (damage / 2) + " Herzen", NamedTextColor.GOLD));
+            double absorbed = Math.min(damage, victim.getAbsorptionAmount());
+            victim.setAbsorptionAmount(victim.getAbsorptionAmount() - absorbed);
+            keepAlive(victim, damage - absorbed);
+            e.setDamage(0);
+        } else if (e.getFinalDamage() > victim.getHealth() - 1) {
+            victim.setAbsorptionAmount(0);
+            keepAlive(victim, victim.getHealth());
+            e.setDamage(0);
+        }
+    }
+
+    private void keepAlive(Player p, double damage) {
+        p.setHealth(Math.max(Math.min(1, p.getHealth()), p.getHealth() - damage));
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void shockFall(EntityDamageEvent e) {
+        if (e.getCause() != EntityDamageEvent.DamageCause.FALL || !(e.getEntity() instanceof Player p)) return;
+        Long until = launched.remove(p.getUniqueId());
+        if (until != null && until > System.currentTimeMillis() && e.getFinalDamage() > p.getHealth() - 1) {
+            keepAlive(p, p.getHealth());
+            e.setDamage(0);
+        }
+    }
+
     private void maceCooldown(Player p) {
         if (p.getInventory().getItemInMainHand().getType() != Material.MACE) return;
-        int seconds = abilities.get(p) == Abilities.Type.MACE ? 30 : 60;
+        int seconds = 60;
         cooldowns.put(p.getUniqueId() + "mace", System.currentTimeMillis() + seconds * 1000L);
         // einen Tick spaeter, damit der aktuelle Smash noch normal durchgeht
         Bukkit.getScheduler().runTask(plugin, () -> p.setCooldown(Material.MACE, seconds * 20));

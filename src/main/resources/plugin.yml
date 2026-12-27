@@ -1,4 +1,4 @@
-name: CombatSMP
+name: AbilitySMP
 version: '1.0'
 main: de.combatsmp.CombatSMP
 api-version: '1.21'

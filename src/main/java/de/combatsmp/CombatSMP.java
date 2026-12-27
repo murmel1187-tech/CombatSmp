@@ -8,7 +8,17 @@ import java.io.IOException;
 public class CombatSMP extends JavaPlugin {
     @Override
     public void onEnable() {
+        java.io.File old = new java.io.File(getDataFolder().getParentFile(), "CombatSMP");
+        if (old.exists() && !getDataFolder().exists() && !old.renameTo(getDataFolder()))
+            getLogger().warning("Alten Ordner CombatSMP bitte manuell in AbilitySMP umbenennen");
         getDataFolder().mkdirs();
+        getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+            @org.bukkit.event.EventHandler
+            public void ping(org.bukkit.event.server.ServerListPingEvent e) {
+                e.motd(net.kyori.adventure.text.Component.text("AbilitySMP",
+                        net.kyori.adventure.text.format.NamedTextColor.LIGHT_PURPLE));
+            }
+        }, this);
         Abilities abilities = new Abilities(this);
         Teams teams = new Teams(this);
         Combat combat = new Combat(this, abilities, teams);

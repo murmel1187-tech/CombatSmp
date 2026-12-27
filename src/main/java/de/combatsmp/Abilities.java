@@ -15,11 +15,11 @@ import java.util.List;
 
 public class Abilities implements Listener, CommandExecutor {
     enum Type {
-        MACE("Meteor", "Mace cooldown 30s + shockwave"),
+        MACE("Meteor", "Shockwave + 1-8 hearts damage"),
         SWORD("Stormblade", "15% chance: lightning, 3.5 hearts"),
         SHIELD("Bulwark", "Block: knockback + resistance (10s)"),
         CROSSBOW("Thunderbolt", "Hit: lightning effect + slowness (15s)"),
-        TRIDENT("Frog Tongue", "Throw: pull your enemy to you (15s)"),
+        TRIDENT("Frog Tongue", "Throw: 33% tongue pull (15s)"),
         ARMOR("Titan", "+2 hearts, emergency shield (60s)");
 
         final String title, info;
@@ -31,6 +31,7 @@ public class Abilities implements Listener, CommandExecutor {
         public Inventory getInventory() { return inv; }
     }
 
+    private static final NamespacedKey KEY = new NamespacedKey("combatsmp", "ability");
     private final CombatSMP plugin;
     private final YamlConfiguration data;
 
@@ -38,6 +39,7 @@ public class Abilities implements Listener, CommandExecutor {
 
     Type get(Player p) {
         String s = data.getString(p.getUniqueId().toString());
+        if (s == null) s = p.getPersistentDataContainer().get(KEY, org.bukkit.persistence.PersistentDataType.STRING);
         return s == null ? null : Type.valueOf(s);
     }
 
@@ -77,7 +79,7 @@ public class Abilities implements Listener, CommandExecutor {
         if (get(p) != null) applyHealth(p);
         else {
             p.showTitle(net.kyori.adventure.title.Title.title(
-                    Component.text("COMBAT SMP", NamedTextColor.DARK_PURPLE),
+                    Component.text("ABILITY SMP", NamedTextColor.DARK_PURPLE),
                     Component.text("Choose your power", NamedTextColor.GOLD)));
             p.playSound(p.getLocation(), Sound.BLOCK_END_PORTAL_SPAWN, .6f, 1.4f);
             Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline()) open(p); }, 60);
@@ -99,6 +101,7 @@ public class Abilities implements Listener, CommandExecutor {
         }
         data.set(p.getUniqueId().toString(), t.name());
         plugin.save(data, "abilities.yml");
+        p.getPersistentDataContainer().set(KEY, org.bukkit.persistence.PersistentDataType.STRING, t.name());
         applyHealth(p);
         Bukkit.getScheduler().runTask(plugin, () -> p.closeInventory());
         p.sendMessage(Component.text("Ability: " + t.title, NamedTextColor.GREEN));
@@ -117,6 +120,7 @@ public class Abilities implements Listener, CommandExecutor {
             Player target = Bukkit.getPlayerExact(args[1]);
             if (target == null) { s.sendMessage("Spieler nicht online."); return true; }
             data.set(target.getUniqueId().toString(), null);
+            target.getPersistentDataContainer().remove(KEY);
             plugin.save(data, "abilities.yml");
             applyHealth(target);
             open(target);
