@@ -185,13 +185,6 @@ public class Combat implements Listener {
             fx(victim, Particle.CRIT, Sound.ENTITY_PLAYER_ATTACK_CRIT);
         }
 
-        if (blocked && abilities.get(victim) == Abilities.Type.SHIELD && ready(victim, "shield", 10)) {
-            victim.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 60, 0));
-            Vector push = a.getLocation().toVector().subtract(victim.getLocation().toVector());
-            if (push.lengthSquared() > 0) a.setVelocity(push.normalize().multiply(1.1).setY(.4));
-            fx(victim, Particle.EXPLOSION, Sound.ITEM_SHIELD_BLOCK);
-        }
-
         Abilities.Type type = abilities.get(a);
         if (melee && weapon == Material.MACE) {
             maceCooldown(a);
@@ -217,7 +210,7 @@ public class Combat implements Listener {
             meteor(a, victim);
         }
         if (type == Abilities.Type.AXE && melee && weapon.name().endsWith("_AXE")
-                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.10) {
+                && charge.getOrDefault(a.getUniqueId(), 0f) >= 0.99f && Math.random() < 0.20) {
             freeze(victim);
         }
         if (type == Abilities.Type.TRIDENT && e.getDamager() instanceof Trident
@@ -278,7 +271,7 @@ public class Combat implements Listener {
     private void strike(Player a, LivingEntity victim) {
         if (victim.isDead() || !victim.isValid()) return;
         bolt(victim.getLocation());
-        trueDamage(a, victim, 5); // 2,5 Herzen
+        trueDamage(a, victim, 4); // 2 Herzen
     }
 
     // Schaden, der Ruestung ignoriert
@@ -402,7 +395,7 @@ public class Combat implements Listener {
 
     private void maceCooldown(Player p) {
         if (p.getInventory().getItemInMainHand().getType() != Material.MACE) return;
-        int seconds = 60;
+        int seconds = abilities.get(p) == Abilities.Type.MACE ? 30 : 60;
         cooldowns.put(p.getUniqueId() + "mace", System.currentTimeMillis() + seconds * 1000L);
         // einen Tick spaeter, damit der aktuelle Smash noch normal durchgeht
         Bukkit.getScheduler().runTask(plugin, () -> p.setCooldown(Material.MACE, seconds * 20));
@@ -431,7 +424,7 @@ public class Combat implements Listener {
     }
 
     private void activateTitan(Player p, double healthAfter) {
-        if (healthAfter > 8 || abilities.get(p) != Abilities.Type.ARMOR || !ready(p, "titan", 60)) return;
+        if (healthAfter > 8 || abilities.get(p) != Abilities.Type.ARMOR || !ready(p, "titan", 180)) return;
         invincible.put(p.getUniqueId(), System.currentTimeMillis() + 10_000);
         p.sendMessage(Component.text("Titan: 10s unverwundbar, aber du kannst nicht angreifen!", NamedTextColor.GOLD));
         fx(p, Particle.TOTEM_OF_UNDYING, Sound.BLOCK_BEACON_ACTIVATE);
@@ -458,6 +451,11 @@ public class Combat implements Listener {
 
     private void freeze(LivingEntity victim) {
         frozen.put(victim.getUniqueId(), System.currentTimeMillis() + 2000);
+        if (victim instanceof Player p) {
+            p.clearActiveItem(); // bricht Essen und Blocken ab
+            p.closeInventory();
+            p.sendActionBar(Component.text("❄ Eingefroren! ❄", NamedTextColor.AQUA));
+        }
         victim.setFreezeTicks(victim.getMaxFreezeTicks());
         if (!(victim instanceof Player)) victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 9));
         var w = victim.getWorld();
@@ -466,6 +464,49 @@ public class Combat implements Listener {
                 Material.BLUE_ICE.createBlockData());
         w.playSound(victim.getLocation(), Sound.BLOCK_GLASS_BREAK, 1, .6f);
         Bukkit.getScheduler().runTask(plugin, () -> victim.setVelocity(new Vector()));
+    }
+
+    private boolean isFrozen(Entity entity) {
+        return frozen.getOrDefault(entity.getUniqueId(), 0L) > System.currentTimeMillis();
+    }
+
+    // Eingefroren = gar nichts machen
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenUse(PlayerInteractEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenEat(PlayerItemConsumeEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenDrop(PlayerDropItemEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenSwap(PlayerSwapHandItemsEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenBreak(org.bukkit.event.block.BlockBreakEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenClick(InventoryClickEvent e) { if (isFrozen(e.getWhoClicked())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenShoot(PlayerLaunchProjectileEvent e) { if (isFrozen(e.getPlayer())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenHit(EntityDamageByEntityEvent e) { if (isFrozen(e.getDamager())) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void frozenBow(EntityShootBowEvent e) { if (isFrozen(e.getEntity())) e.setCancelled(true); }
+
+    // ---------- Bulwark ----------
+    @EventHandler(priority = EventPriority.NORMAL)
+    public void bulwark(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player victim) || !(e.getDamager() instanceof LivingEntity a)) return;
+        if (!victim.isBlocking() || abilities.get(victim) != Abilities.Type.SHIELD) return;
+        if (a instanceof Player p && (!canFight(p, victim)
+                || teams.teamOf(p) != null && teams.teamOf(p).equals(teams.teamOf(victim)))) return;
+        Vector away = a.getLocation().toVector().subtract(victim.getLocation().toVector()).setY(0);
+        // nur von vorne, so wie das Schild auch blockt
+        if (away.lengthSquared() == 0 || victim.getLocation().getDirection().setY(0).dot(away) <= 0) return;
+        if (Math.random() >= 0.33) return;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            a.setVelocity(away.normalize().multiply(1.6).setY(.5));
+            a.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 3));
+        });
+        fx(victim, Particle.EXPLOSION, Sound.ITEM_SHIELD_BLOCK);
+        victim.getWorld().playSound(victim.getLocation(), Sound.ENTITY_IRON_GOLEM_ATTACK, 1, .7f);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -579,9 +620,16 @@ public class Combat implements Listener {
         String s = side(dead);
         boolean stillFighting = Bukkit.getOnlinePlayers().stream()
                 .anyMatch(p -> tagged.containsKey(p.getUniqueId()) && side(p).equals(s));
-        if (!stillFighting) {
+        Fight fight = fights.get(s);
+        if (!stillFighting && fight != null) {
             fights.remove(s);
-            fights.values().removeIf(f -> f.enemy().equals(s));
+            fights.remove(fight.enemy());
+            // Gegnerteam ist ausgeloescht: Sieger sind sofort raus aus dem Combat
+            for (Player winner : Bukkit.getOnlinePlayers()) {
+                if (!side(winner).equals(fight.enemy()) || tagged.remove(winner.getUniqueId()) == null) continue;
+                winner.sendActionBar(Component.text("✔ Fight gewonnen, du bist raus aus dem Combat!", NamedTextColor.GREEN));
+                winner.playSound(winner.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
+            }
         }
     }
 }

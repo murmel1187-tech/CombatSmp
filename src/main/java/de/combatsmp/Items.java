@@ -72,15 +72,6 @@ public class Items implements Listener {
         return i != null && i.hasItemMeta() && i.getItemMeta().getPersistentDataContainer().has(RESET);
     }
 
-    static boolean takeReset(Player p) {
-        for (ItemStack i : p.getInventory().getContents()) {
-            if (!isReset(i)) continue;
-            i.setAmount(i.getAmount() - 1);
-            return true;
-        }
-        return false;
-    }
-
     @EventHandler
     public void join(PlayerJoinEvent e) {
         e.getPlayer().discoverRecipe(RESET);
@@ -93,7 +84,8 @@ public class Items implements Listener {
         if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         if (!isReset(e.getItem())) return;
         e.setCancelled(true);
-        abilities.open(e.getPlayer());
+        ItemStack held = e.getPlayer().getInventory().getItem(e.getHand());
+        if (abilities.roll(e.getPlayer(), true)) held.setAmount(held.getAmount() - 1);
     }
 
     // Reset-Item darf nicht als normales Papier verbraucht werden

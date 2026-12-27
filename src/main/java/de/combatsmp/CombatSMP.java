@@ -23,6 +23,7 @@ public class CombatSMP extends JavaPlugin {
         Teams teams = new Teams(this);
         Combat combat = new Combat(this, abilities, teams);
         teams.combat = combat;
+        abilities.combat = combat;
         Limits limits = new Limits(this);
         Graves graves = new Graves(this);
         Items items = new Items(this, abilities);

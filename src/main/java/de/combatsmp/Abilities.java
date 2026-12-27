@@ -1,136 +1,182 @@
 package de.combatsmp;
 
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.title.Title;
 import org.bukkit.*;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.command.*;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.entity.Player;
+import org.bukkit.entity.*;
 import org.bukkit.event.*;
-import org.bukkit.event.inventory.*;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.inventory.*;
-import java.util.List;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.*;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitRunnable;
+import java.time.Duration;
+import java.util.*;
 
 public class Abilities implements Listener, CommandExecutor {
     enum Type {
-        MACE("Earthquake", "Shockwave + 1-8 hearts damage"),
-        SWORD("Stormblade", "15% chance: lightning, 2.5 hearts"),
-        SHIELD("Bulwark", "Block: knockback + resistance (10s)"),
-        CROSSBOW("Meteor", "20% chance: meteor, +2 hearts"),
-        TRIDENT("Frog Tongue", "Throw: 33% tongue pull (15s)"),
-        ARMOR("Titan", "Low HP: 10s invincible, no attacking (60s)"),
-        AXE("Frostbite", "Charged hit: 10% freeze for 2s");
+        MACE("Earthquake", "Dein Mace-Treffer loest eine Schockwelle aus, macht 1 bis 8 Herzen und hat nur 30s Cooldown."),
+        SWORD("Stormblade", "15% Chance pro Schwerttreffer auf einen Blitz mit 2 Herzen Schaden, egal welche Ruestung."),
+        SHIELD("Bulwark", "33% Chance beim Blocken: Der Angreifer fliegt weg und bekommt 2s Slowness 4."),
+        CROSSBOW("Meteor", "20% Chance pro Armbrusttreffer auf einen Meteor mit 2 Herzen Extraschaden."),
+        TRIDENT("Frog Tongue", "33% Chance beim Werfen, den Gegner mit der Froschzunge heranzuziehen (15s Cooldown)."),
+        ARMOR("Titan", "Bei wenig Leben bist du 10s unverwundbar, kannst aber nicht angreifen (3min Cooldown)."),
+        AXE("Frostbite", "20% Chance bei voll aufgeladenem Axttreffer, den Gegner 2s einzufrieren.");
 
         final String title, info;
         Type(String t, String d) { title = t; info = d; }
     }
 
-    private static class Menu implements InventoryHolder {
-        Inventory inv;
-        public Inventory getInventory() { return inv; }
-    }
-
     private static final NamespacedKey KEY = new NamespacedKey("combatsmp", "ability");
     private final CombatSMP plugin;
     private final YamlConfiguration data;
+    private final Set<UUID> rolling = new HashSet<>();
+    Combat combat;
 
     Abilities(CombatSMP plugin) { this.plugin = plugin; data = plugin.load("abilities.yml"); }
 
     Type get(Player p) {
         String s = data.getString(p.getUniqueId().toString());
-        if (s == null) s = p.getPersistentDataContainer().get(KEY, org.bukkit.persistence.PersistentDataType.STRING);
+        if (s == null) s = p.getPersistentDataContainer().get(KEY, PersistentDataType.STRING);
         return s == null ? null : Type.valueOf(s);
     }
 
-    private static final int[] SLOTS = {10, 12, 14, 16, 29, 31, 33};
+    private void set(Player p, Type t) {
+        data.set(p.getUniqueId().toString(), t.name());
+        plugin.save(data, "abilities.yml");
+        p.getPersistentDataContainer().set(KEY, PersistentDataType.STRING, t.name());
+    }
 
-    void open(Player p) {
-        Menu menu = new Menu();
-        // \uE000 schiebt nach links, \uE001 ist das Mosaik aus dem Resource Pack
-        menu.inv = Bukkit.createInventory(menu, 54, Component.text("\uE000\uE001", NamedTextColor.WHITE)
-                .font(net.kyori.adventure.key.Key.key("combatsmp", "gui")));
-        for (Type t : Type.values()) {
-            ItemStack item = new ItemStack(Material.PAPER);
-            item.editMeta(m -> {
-                m.setItemModel(new NamespacedKey("combatsmp", t.name().toLowerCase()));
-                m.displayName(Component.text(t.title, NamedTextColor.GOLD));
-                m.lore(List.of(Component.text(t.info, NamedTextColor.GRAY),
-                        Component.text("Click to choose", NamedTextColor.GREEN)));
-            });
-            menu.inv.setItem(SLOTS[t.ordinal()], item);
+    // Zufaellig wuerfeln; beim Reroll immer eine andere Faehigkeit
+    boolean roll(Player p, boolean reroll) {
+        if (rolling.contains(p.getUniqueId())) return false;
+        if (reroll && combat.inCombat(p)) {
+            p.sendMessage(Component.text("Im Kampf kannst du nicht rerollen.", NamedTextColor.RED));
+            return false;
         }
-        p.openInventory(menu.inv);
+        List<Type> pool = new ArrayList<>(List.of(Type.values()));
+        pool.remove(get(p));
+        Type result = pool.get((int) (Math.random() * pool.size()));
+        set(p, result); // sofort speichern, damit Ausloggen nicht neu wuerfelt
+        animate(p, result, reroll);
+        return true;
     }
 
-    private void applyHealth(Player p) {
-        p.getAttribute(Attribute.MAX_HEALTH).setBaseValue(20);
+    private void animate(Player p, Type result, boolean reroll) {
+        rolling.add(p.getUniqueId());
+        p.addPotionEffect(new PotionEffect(PotionEffectType.LEVITATION, 100, 0, false, false));
+        p.playSound(p.getLocation(), Sound.BLOCK_END_PORTAL_SPAWN, .6f, 1.4f);
+
+        List<ItemDisplay> ghosts = new ArrayList<>();
+        if (reroll) {
+            for (Type t : Type.values()) {
+                ItemStack item = new ItemStack(Material.PAPER);
+                item.editMeta(m -> m.setItemModel(new NamespacedKey("combatsmp", "ghost_" + t.name().toLowerCase())));
+                ghosts.add(p.getWorld().spawn(p.getLocation(), ItemDisplay.class, d -> {
+                    d.setItemStack(item);
+                    d.setBillboard(Display.Billboard.CENTER);
+                    d.setBrightness(new Display.Brightness(15, 15));
+                    d.setPersistent(false);
+                    d.setTeleportDuration(2);
+                }));
+            }
+            p.playSound(p.getLocation(), Sound.ENTITY_VEX_CHARGE, 1, .7f);
+        }
+
+        new BukkitRunnable() {
+            int ticks = 0;
+
+            @Override
+            public void run() {
+                ticks++;
+                if (!p.isOnline() || p.isDead()) { stop(); return; }
+                var center = p.getLocation().add(0, 1, 0);
+
+                // zwei Partikel-Spiralen
+                for (int i = 0; i < 2; i++) {
+                    double a = ticks * .35 + i * Math.PI;
+                    var point = p.getLocation().add(Math.cos(a) * 1.2, (ticks % 40) / 18.0, Math.sin(a) * 1.2);
+                    p.getWorld().spawnParticle(Particle.END_ROD, point, 2, 0, 0, 0, .01);
+                    p.getWorld().spawnParticle(Particle.SOUL_FIRE_FLAME, point, 3, .1, .1, .1, .01);
+                }
+                p.getWorld().spawnParticle(Particle.PORTAL, center, 20, .3, .5, .3, .8);
+
+                for (int i = 0; i < ghosts.size(); i++) {
+                    double a = ticks * .15 + i * Math.PI * 2 / ghosts.size();
+                    var spot = center.clone().add(Math.cos(a) * 2.4, Math.sin(ticks * .2 + i) * .5, Math.sin(a) * 2.4);
+                    ghosts.get(i).teleport(spot);
+                    p.getWorld().spawnParticle(Particle.SOUL, spot, 1, .05, .05, .05, .01);
+                }
+
+                // Gluecksrad: Logos wechseln immer langsamer
+                if (ticks <= 70 && ticks % (ticks < 40 ? 3 : 7) == 0) {
+                    Type shown = Type.values()[(int) (Math.random() * Type.values().length)];
+                    logo(p, shown, Component.text("???", NamedTextColor.GRAY), 15);
+                    p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, .7f, .8f + ticks / 70f);
+                }
+                if (ticks == 75) {
+                    logo(p, result, Component.text(result.title, NamedTextColor.GOLD), 50);
+                    p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, center, 150, .4, .6, .4, .5);
+                    p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
+                    p.sendMessage(Component.text("✦ Deine Ability: " + result.title, NamedTextColor.GOLD));
+                    p.sendMessage(Component.text(result.info, NamedTextColor.GRAY));
+                }
+                if (ticks >= 100) stop();
+            }
+
+            private void stop() {
+                cancel();
+                ghosts.forEach(Entity::remove);
+                rolling.remove(p.getUniqueId());
+                if (p.isOnline()) {
+                    p.removePotionEffect(PotionEffectType.LEVITATION);
+                    p.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 120, 0, false, false));
+                }
+            }
+        }.runTaskTimer(plugin, 1, 1);
     }
 
-    @EventHandler
-    public void respawn(com.destroystokyo.paper.event.player.PlayerPostRespawnEvent e) {
-        if (get(e.getPlayer()) != null) applyHealth(e.getPlayer());
+    private void logo(Player p, Type t, Component name, int stayTicks) {
+        Component icon = Component.text(String.valueOf((char) ('\uE010' + t.ordinal())), NamedTextColor.WHITE)
+                .font(Key.key("combatsmp", "icons"));
+        p.showTitle(Title.title(icon, name,
+                Title.Times.times(Duration.ZERO, Duration.ofMillis(stayTicks * 50L), Duration.ofMillis(300))));
+    }
+
+    // Waehrend der Animation ist man geschuetzt und kann selbst nicht schlagen
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void protect(EntityDamageEvent e) {
+        if (rolling.contains(e.getEntity().getUniqueId())
+                || e instanceof EntityDamageByEntityEvent by && rolling.contains(by.getDamager().getUniqueId()))
+            e.setCancelled(true);
     }
 
     @EventHandler
     public void join(PlayerJoinEvent e) {
         Player p = e.getPlayer();
-        if (get(p) != null) applyHealth(p);
-        else {
-            p.showTitle(net.kyori.adventure.title.Title.title(
-                    Component.text("ABILITY SMP", NamedTextColor.DARK_PURPLE),
-                    Component.text("Choose your power", NamedTextColor.GOLD)));
-            p.playSound(p.getLocation(), Sound.BLOCK_END_PORTAL_SPAWN, .6f, 1.4f);
-            Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline()) open(p); }, 60);
-        }
-    }
-
-    @EventHandler
-    public void click(InventoryClickEvent e) {
-        if (!(e.getInventory().getHolder() instanceof Menu)) return;
-        e.setCancelled(true);
-        Player p = (Player) e.getWhoClicked();
-        int index = -1;
-        for (int i = 0; i < SLOTS.length; i++) if (SLOTS[i] == e.getRawSlot()) index = i;
-        if (index < 0) return;
-        Type t = Type.values()[index];
-        if (get(p) != null) {
-            // Wechsel nur mit Ability Reset, und nur auf eine andere Faehigkeit
-            if (get(p) == t || !Items.takeReset(p)) return;
-        }
-        data.set(p.getUniqueId().toString(), t.name());
-        plugin.save(data, "abilities.yml");
-        p.getPersistentDataContainer().set(KEY, org.bukkit.persistence.PersistentDataType.STRING, t.name());
-        applyHealth(p);
-        Bukkit.getScheduler().runTask(plugin, () -> p.closeInventory());
-        p.sendMessage(Component.text("Ability: " + t.title, NamedTextColor.GREEN));
-        p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 60, .5, .8, .5, .2);
-        p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1, 1);
-    }
-
-    @EventHandler
-    public void drag(InventoryDragEvent e) {
-        if (e.getInventory().getHolder() instanceof Menu) e.setCancelled(true);
+        p.getAttribute(Attribute.MAX_HEALTH).setBaseValue(20);
+        if (get(p) == null)
+            Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline() && get(p) == null) roll(p, false); }, 60);
     }
 
     @Override
     public boolean onCommand(CommandSender s, Command c, String label, String[] args) {
         if (args.length == 1 && args[0].equalsIgnoreCase("item") && s.isOp() && s instanceof Player admin) {
             admin.getInventory().addItem(Items.resetItem());
-            return true;
-        }
-        if (args.length == 2 && args[0].equalsIgnoreCase("reset") && s.isOp()) {
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("reset") && s.isOp()) {
             Player target = Bukkit.getPlayerExact(args[1]);
-            if (target == null) { s.sendMessage("Spieler nicht online."); return true; }
-            data.set(target.getUniqueId().toString(), null);
-            target.getPersistentDataContainer().remove(KEY);
-            plugin.save(data, "abilities.yml");
-            applyHealth(target);
-            open(target);
-        } else if (s instanceof Player p) {
-            if (get(p) == null) open(p);
-            else p.sendMessage("Deine Faehigkeit: " + get(p).title + " (Wechsel nur mit Ability Reset)");
+            if (target == null) s.sendMessage("Spieler nicht online.");
+            else roll(target, true);
+        } else if (s instanceof Player p && get(p) != null) {
+            p.sendMessage(Component.text("✦ " + get(p).title + ": " + get(p).info, NamedTextColor.GOLD));
         }
         return true;
     }
